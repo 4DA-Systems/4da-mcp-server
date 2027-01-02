@@ -1,6 +1,7 @@
 [
  {
   "id": "GHSA-462w-v97r-4m45",
+  "published": "2019-04-10T14:30:24Z",
   "summary": "Jinja2 sandbox escape via string formatting",
   "database_specific": {
    "severity": "HIGH"
@@ -63,6 +64,7 @@
  },
  {
   "id": "GHSA-8r7q-cvjq-x353",
+  "published": "2022-05-14T04:04:14Z",
   "summary": "Incorrect Privilege Assignment in Jinja2",
   "database_specific": {
    "severity": "HIGH"
@@ -113,6 +115,7 @@
  },
  {
   "id": "GHSA-cpwx-vrp4-4pq7",
+  "published": "2025-03-05T20:40:14Z",
   "summary": "Jinja2 vulnerable to sandbox breakout through attr filter selecting format method",
   "database_specific": {
    "severity": "MODERATE"
@@ -195,6 +198,7 @@
  },
  {
   "id": "GHSA-fqh9-2qgg-h84h",
+  "published": "2022-05-17T04:01:00Z",
   "summary": "Insecure Temporary File in Jinja2",
   "database_specific": {
    "severity": "MODERATE"
@@ -245,6 +249,7 @@
  },
  {
   "id": "GHSA-g3rq-g295-4j3m",
+  "published": "2021-03-19T21:28:05Z",
   "summary": "Regular Expression Denial of Service (ReDoS) in Jinja2",
   "database_specific": {
    "severity": "MODERATE"
@@ -313,6 +318,7 @@
  },
  {
   "id": "GHSA-gmj6-6f8f-6699",
+  "published": "2024-12-23T17:54:12Z",
   "summary": "Jinja has a sandbox breakout through malicious filenames",
   "database_specific": {
    "severity": "MODERATE"
@@ -353,6 +359,7 @@
  },
  {
   "id": "GHSA-h5c8-rqwp-cp95",
+  "published": "2024-01-11T15:20:48Z",
   "summary": "Jinja vulnerable to HTML attribute injection when passing user input as keys to xmlattr filter",
   "database_specific": {
    "severity": "MODERATE"
@@ -432,6 +439,7 @@
  },
  {
   "id": "GHSA-h75v-3vvj-5mfj",
+  "published": "2024-05-06T14:20:59Z",
   "summary": "Jinja vulnerable to HTML attribute injection when passing user input as keys to xmlattr filter",
   "database_specific": {
    "severity": "MODERATE"
@@ -512,6 +520,7 @@
  },
  {
   "id": "GHSA-hj2j-77xm-mc5v",
+  "published": "2019-04-10T14:30:13Z",
   "summary": "Jinja2 sandbox escape vulnerability",
   "database_specific": {
    "severity": "HIGH"
@@ -565,6 +574,7 @@
  },
  {
   "id": "GHSA-q2x7-8rv6-6q7h",
+  "published": "2024-12-23T17:56:08Z",
   "summary": "Jinja has a sandbox breakout through indirect reference to format method",
   "database_specific": {
    "severity": "MODERATE"
@@ -646,6 +656,7 @@
  },
  {
   "id": "PYSEC-2014-8",
+  "published": "2014-05-19T14:55:00Z",
   "affected": [
    {
     "package": {
@@ -692,6 +703,7 @@
  },
  {
   "id": "PYSEC-2014-82",
+  "published": "2014-05-19T14:55:00Z",
   "affected": [
    {
     "package": {
@@ -739,6 +751,7 @@
  },
  {
   "id": "PYSEC-2019-217",
+  "published": "2019-04-07T00:29:00Z",
   "affected": [
    {
     "package": {
@@ -797,6 +810,7 @@
  },
  {
   "id": "PYSEC-2019-220",
+  "published": "2019-04-08T13:29:00Z",
   "affected": [
    {
     "package": {
@@ -846,6 +860,7 @@
  },
  {
   "id": "PYSEC-2021-66",
+  "published": "2021-02-01T20:15:00Z",
   "affected": [
    {
     "package": {
@@ -910,6 +925,7 @@
  },
  {
   "id": "PYSEC-2026-1471",
+  "published": "2026-07-07T14:34:50.446969Z",
   "summary": "Jinja2 vulnerable to sandbox breakout through attr filter selecting format method",
   "affected": [
    {
@@ -989,6 +1005,7 @@
  },
  {
   "id": "PYSEC-2026-1472",
+  "published": "2026-07-07T14:34:47.677447Z",
   "summary": "Jinja has a sandbox breakout through malicious filenames",
   "affected": [
    {
@@ -1026,6 +1043,7 @@
  },
  {
   "id": "PYSEC-2026-1473",
+  "published": "2026-07-07T11:45:29.949639Z",
   "summary": "Jinja vulnerable to HTML attribute injection when passing user input as keys to xmlattr filter",
   "affected": [
    {
@@ -1102,6 +1120,7 @@
  },
  {
   "id": "PYSEC-2026-1474",
+  "published": "2026-07-07T11:45:41.875280Z",
   "summary": "Jinja vulnerable to HTML attribute injection when passing user input as keys to xmlattr filter",
   "affected": [
    {
@@ -1179,6 +1198,7 @@
  },
  {
   "id": "PYSEC-2026-1475",
+  "published": "2026-07-07T14:34:47.732576Z",
   "summary": "Jinja has a sandbox breakout through indirect reference to format method",
   "affected": [
    {

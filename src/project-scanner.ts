@@ -12,7 +12,6 @@
  * - No dependencies — uses only Node.js built-ins
  */
 
-import * as fs from "node:fs";
 import * as path from "node:path";
 import {
   cargoWorkspaceDeps,
@@ -20,9 +19,12 @@ import {
   parseGoModDirectDeps,
   parsePyprojectDependencies,
 } from "./project-manifests.js";
-import { tomlSyntaxProblem } from "./live/lockfile-parsers.js";
+import type { FileSignature } from "./live/file-signature.js";
+import { noteReads, withReadsNoted } from "./live/reads-seen.js";
+import { cargoDeclaredPackages, tomlSyntaxProblem } from "./live/lockfile-parsers.js";
 import { readManifestText, readTextFile } from "./live/text-file.js";
 import { pushAll } from "./array-utils.js";
+import { projectExists } from "./project-fs.js";
 
 // =============================================================================
 // Types
@@ -40,6 +42,8 @@ export interface ProjectScanResult {
   depsByEcosystem: Record<string, { deps: string[]; devDeps: string[] }>;
   /** dependency name -> target spec (e.g. "cfg(windows)") for platform-gated deps. */
   depTargets: Record<string, string>;
+  /** Every path the scan opened or looked for, each with its signature from before (ResolutionGroup.namesRead). */
+  namesRead?: ReadonlyMap<string, FileSignature>;
 }
 
 // =============================================================================
@@ -138,6 +142,13 @@ const NODE_BUILTINS = new Set([
  * Only reads manifest files at the root level — no recursion.
  */
 export function scanCurrentProject(cwd: string): ProjectScanResult {
+  const namesRead = new Map<string, FileSignature>();
+  const scan = withReadsNoted(cwd, namesRead, () => scanProjectFolder(cwd));
+  noteReads(namesRead);
+  return { ...scan, namesRead };
+}
+
+function scanProjectFolder(cwd: string): ProjectScanResult {
   const result: ProjectScanResult = {
     languages: [],
     frameworks: [],
@@ -157,7 +168,7 @@ export function scanCurrentProject(cwd: string): ProjectScanResult {
   // 1. package.json (JavaScript / TypeScript ecosystem)
   // -------------------------------------------------------------------------
   const pkgPath = path.join(cwd, "package.json");
-  if (fs.existsSync(pkgPath)) {
+  if (projectExists(pkgPath)) {
     try {
       const pkg = JSON.parse(readManifestText(pkgPath));
       langSet.add("javascript");
@@ -172,7 +183,7 @@ export function scanCurrentProject(cwd: string): ProjectScanResult {
         pushAll(result.dependencies, depNames);
 
         for (const dep of depNames) {
-          if (dep in NPM_FRAMEWORK_MAP) {
+          if (Object.hasOwn(NPM_FRAMEWORK_MAP, dep)) {
             fwSet.add(NPM_FRAMEWORK_MAP[dep]);
           }
         }
@@ -184,7 +195,7 @@ export function scanCurrentProject(cwd: string): ProjectScanResult {
         pushAll(result.devDependencies, devDepNames);
 
         for (const dep of devDepNames) {
-          if (dep in NPM_DEVTOOL_MAP) {
+          if (Object.hasOwn(NPM_DEVTOOL_MAP, dep)) {
             const tool = NPM_DEVTOOL_MAP[dep];
             if (tool === "typescript") {
               langSet.add("typescript");
@@ -193,7 +204,7 @@ export function scanCurrentProject(cwd: string): ProjectScanResult {
             }
           }
           // Also check frameworks in devDependencies (common for meta-frameworks)
-          if (dep in NPM_FRAMEWORK_MAP) {
+          if (Object.hasOwn(NPM_FRAMEWORK_MAP, dep)) {
             fwSet.add(NPM_FRAMEWORK_MAP[dep]);
           }
         }
@@ -209,7 +220,7 @@ export function scanCurrentProject(cwd: string): ProjectScanResult {
       // A workspace root with no dependencies of its own is still the group its members' names and
       // local dependencies are read from (re-check 2026-11-24: with no lockfile, a member's own name
       // asked about at the root was sent).
-      const workspaceRoot = Boolean(pkg.workspaces) || fs.existsSync(path.join(cwd, "pnpm-workspace.yaml"));
+      const workspaceRoot = Boolean(pkg.workspaces) || projectExists(path.join(cwd, "pnpm-workspace.yaml"));
       if (npmDeps.length > 0 || npmDevDeps.length > 0 || workspaceRoot) {
         result.depsByEcosystem["npm"] = { deps: npmDeps, devDeps: npmDevDeps };
       }
@@ -225,7 +236,7 @@ export function scanCurrentProject(cwd: string): ProjectScanResult {
   // 2. Cargo.toml (Rust ecosystem)
   // -------------------------------------------------------------------------
   const cargoPath = path.join(cwd, "Cargo.toml");
-  if (fs.existsSync(cargoPath)) {
+  if (projectExists(cargoPath)) {
     try {
       const content = readManifestText(cargoPath);
       langSet.add("rust");
@@ -243,12 +254,16 @@ export function scanCurrentProject(cwd: string): ProjectScanResult {
       // A workspace root declares dependencies for its members; a virtual one
       // (no [package]) declares nothing else, and was scanned as empty.
       const workspace = cargoWorkspaceDeps(cwd, content);
+      const known = new Set(rustDeps);
       for (const dep of workspace.deps) {
-        if (!rustDeps.includes(dep)) rustDeps.push(dep);
-        if (dep in RUST_FRAMEWORK_MAP) fwSet.add(RUST_FRAMEWORK_MAP[dep]);
+        if (!known.has(dep)) rustDeps.push(dep);
+        known.add(dep);
+        if (Object.hasOwn(RUST_FRAMEWORK_MAP, dep)) fwSet.add(RUST_FRAMEWORK_MAP[dep]);
       }
+      for (const dep of rustDevDeps) known.add(dep);
       for (const dep of workspace.devDeps) {
-        if (!rustDeps.includes(dep) && !rustDevDeps.includes(dep)) rustDevDeps.push(dep);
+        if (!known.has(dep)) rustDevDeps.push(dep);
+        known.add(dep);
       }
 
       // Add to flat arrays for backward compat
@@ -258,6 +273,13 @@ export function scanCurrentProject(cwd: string): ProjectScanResult {
       // Populate per-ecosystem tracking for rust
       if (rustDeps.length > 0 || rustDevDeps.length > 0) {
         result.depsByEcosystem["rust"] = { deps: rustDeps, devDeps: rustDevDeps };
+      } else if (workspace.membersNotRead) {
+        // A workspace whose members could not be listed declares what nobody has read. The group stays, so that the
+        // private-source rules read the root, find its members unread and withhold its crates with the reason. With
+        // no group a root that declares nothing itself (a virtual one) was read by nobody, and a private crate of a
+        // member was looked up: past the 2,048 patterns, or beside a pattern cargo stops at, where 6.7.2, which
+        // read what it could, withheld it (the lead's check of 2026-12-27).
+        result.depsByEcosystem["rust"] = { deps: [], devDeps: [] };
       }
     } catch {
       // Present and not readable: the ecosystem is here all the same, and its reader says why
@@ -279,7 +301,7 @@ export function scanCurrentProject(cwd: string): ProjectScanResult {
   const pyDevDeps = new Set<string>();
   /** A manifest that is present and could not be read: the Python reader names it (resolvePython). */
   let pyUnread = false;
-  if (fs.existsSync(pyprojectPath)) {
+  if (projectExists(pyprojectPath)) {
     langSet.add("python");
     try {
       const text = readManifestText(pyprojectPath);
@@ -291,7 +313,7 @@ export function scanCurrentProject(cwd: string): ProjectScanResult {
       pyUnread = true;
     }
   }
-  if (fs.existsSync(requirementsPath)) langSet.add("python");
+  if (projectExists(requirementsPath)) langSet.add("python");
   try {
     // Every requirements file declares what it lists, and so do the files it includes
     // (`-r sub/inner.txt`): requirements-dev.txt and requirements/*.txt as much as
@@ -303,7 +325,7 @@ export function scanCurrentProject(cwd: string): ProjectScanResult {
   } catch {
     // Skip
   }
-  if (fs.existsSync(setupPyPath)) {
+  if (projectExists(setupPyPath)) {
     langSet.add("python");
   }
   for (const name of pyDeps) {
@@ -320,7 +342,7 @@ export function scanCurrentProject(cwd: string): ProjectScanResult {
   // 4. go.mod (Go ecosystem)
   // -------------------------------------------------------------------------
   const goModPath = path.join(cwd, "go.mod");
-  if (fs.existsSync(goModPath)) {
+  if (projectExists(goModPath)) {
     langSet.add("go");
     const goDeps: string[] = [];
     try {
@@ -348,7 +370,7 @@ export function scanCurrentProject(cwd: string): ProjectScanResult {
   // -------------------------------------------------------------------------
   // 5. tsconfig.json presence (confirms TypeScript even without package.json)
   // -------------------------------------------------------------------------
-  if (fs.existsSync(path.join(cwd, "tsconfig.json"))) {
+  if (projectExists(path.join(cwd, "tsconfig.json"))) {
     langSet.add("typescript");
   }
 
@@ -356,9 +378,9 @@ export function scanCurrentProject(cwd: string): ProjectScanResult {
   // 6. Dockerfile / docker-compose.yml (container detection)
   // -------------------------------------------------------------------------
   if (
-    fs.existsSync(path.join(cwd, "Dockerfile")) ||
-    fs.existsSync(path.join(cwd, "docker-compose.yml")) ||
-    fs.existsSync(path.join(cwd, "docker-compose.yaml"))
+    projectExists(path.join(cwd, "Dockerfile")) ||
+    projectExists(path.join(cwd, "docker-compose.yml")) ||
+    projectExists(path.join(cwd, "docker-compose.yaml"))
   ) {
     fwSet.add("docker");
   }
@@ -439,7 +461,7 @@ function cargoDependencyTable(line: string): { dev: boolean; target: string | nu
   let target: string | null = null;
   if (rest.startsWith("target.")) {
     const after = rest.slice("target.".length);
-    const quoted = /^(['"])(.*?)\1\s*\.(.*)$/.exec(after);
+    const quoted = /^(['"])(.*?)\1\s*\.([^]*)$/.exec(after);
     if (quoted) {
       target = quoted[2];
       rest = quoted[3];
@@ -450,7 +472,7 @@ function cargoDependencyTable(line: string): { dev: boolean; target: string | nu
       rest = after.slice(dot + 1);
     }
   }
-  const table = /^(dependencies|dev-dependencies|build-dependencies)(?:\s*\.\s*(.+))?$/.exec(rest.trim());
+  const table = /^(dependencies|dev-dependencies|build-dependencies)(?:\s*\.\s*(?!\s)(.+))?$/.exec(rest.trim());
   if (!table) return null;
   const key = table[2] ? CRATE_KEY.exec(table[2].trim()) : null;
   if (table[2] && !key) return null;
@@ -473,11 +495,17 @@ function parseCargoDependencies(
   frameworkMap: Record<string, string>,
 ): void {
   let table: ReturnType<typeof cargoDependencyTable> = null;
+  // Asked of a set: 30,000 dependencies looked for in the list, one after another, held the server for 5 s.
+  const listed = { deps: new Set(deps), dev: new Set(devDeps) };
   const add = (name: string, dev: boolean, target: string | null) => {
-    const list = dev ? devDeps : deps;
-    if (!list.includes(name)) list.push(name);
-    if (target) depTargets[name] = target;
-    if (name in frameworkMap) frameworkSet.add(frameworkMap[name]);
+    const known = dev ? listed.dev : listed.deps;
+    if (!known.has(name)) {
+      known.add(name);
+      (dev ? devDeps : deps).push(name);
+    }
+    // Defined, not assigned: a dependency named `__proto__` is a key like any other (review 9, F1).
+    if (target) Object.defineProperty(depTargets, name, { value: target, enumerable: true, writable: true, configurable: true });
+    if (Object.hasOwn(frameworkMap, name)) frameworkSet.add(frameworkMap[name]);
   };
   for (const raw of content.split(/\r?\n/)) {
     const line = raw.trim();
@@ -493,6 +521,17 @@ function parseCargoDependencies(
     const name = key ? CRATE_KEY.exec(key) : null;
     if (name) add(name[1] ?? name[2] ?? name[3], table.dev, table.target);
   }
+}
+
+/**
+ * The crates the text of a damaged Cargo.toml names, as the scan of a whole one reads them, and those it renames under the
+ * name the lockfile has. They are judged and withheld, never looked up (heardCrates, live/index.ts).
+ */
+export function cargoNamesShown(text: string): string[] {
+  const deps: string[] = [];
+  const devDeps: string[] = [];
+  parseCargoDependencies(text, deps, devDeps, {}, new Set(), {});
+  return [...new Set([...deps, ...devDeps, ...cargoDeclaredPackages(text)])];
 }
 
 /** Detect Python framework from package name */
@@ -512,7 +551,7 @@ function detectPythonFramework(name: string, fwSet: Set<string>): void {
     pandas: "pandas",
     streamlit: "streamlit",
   };
-  if (name in pythonFrameworks) {
+  if (Object.hasOwn(pythonFrameworks, name)) {
     fwSet.add(pythonFrameworks[name]);
   }
 }

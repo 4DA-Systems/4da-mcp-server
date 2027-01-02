@@ -126,8 +126,10 @@ afterEach(() => {
 type Result = Record<string, any>;
 const check = async (items: unknown[]) =>
   (await executeDependencyCheck(null, { items } as never, new LiveIntelligence(new Database(":memory:")), { now: NOW })) as unknown as { results: Result[] };
+// Published at the test's clock, as an OSV record always carries a date (hold v3.1: a record names a
+// release as its fix only when published at most 7 days before it).
 const npmRecord = (id: string, name: string, events: Array<Record<string, string>>, severity = "HIGH"): OsvVulnerability =>
-  ({ id, aliases: [], summary: `${name} advisory`, database_specific: { severity }, affected: [{ package: { name, ecosystem: "npm" }, ranges: [{ type: "SEMVER", events }] }] }) as unknown as OsvVulnerability;
+  ({ id, aliases: [], published: NOW.toISOString(), summary: `${name} advisory`, database_specific: { severity }, affected: [{ package: { name, ecosystem: "npm" }, ranges: [{ type: "SEMVER", events }] }] }) as unknown as OsvVulnerability;
 
 // ---------------------------------------------------------------------------------------------
 // 1. An advisory list that leaves out what the batch query named names no safe release
@@ -238,11 +240,21 @@ describe("defect 2: safe.smallest and safe.newest never name a release the hold 
     expect(r.reason).toContain("named because no settled safe release can take their place");
   });
 
-  it("a security fix is not held back: above an affected `from` the smallest fix keeps its place", async () => {
+  it("a security fix is not held back: above an affected `from` the smallest fix keeps its place, and is said to be inside the hold", async () => {
     OSV.push(npmRecord("GHSA-young-fix", "ws", [{ introduced: "7.0.0" }, { fixed: "7.5.14" }]));
     const [r] = (await check([{ ecosystem: "npm", package: "ws", from: "7.4.6", to: "7.x" }])).results;
-    expect(r.range_check).toMatchObject({ smallest_safe_upgrade: "7.5.14" });
-    expect(r.range_check.too_new).toBeUndefined();
+    expect(r.range_check).toMatchObject({ smallest_safe_upgrade: "7.5.14", newest_safe_in_range: "7.5.14" });
+    // Up to 6.7.2 the picks above an affected `from` were not held at all, so a release 1.4 days old
+    // was named with nothing said of its age (audit 2026-12-19, F6). It keeps its place only because
+    // no settled release fixes the advisory, and the answer says it is inside the hold.
+    expect(r.range_check.too_new).toEqual(["7.5.14"]);
+    expect(r.reason).toContain("7.5.14 is named because no settled safe release can take its place");
+    // It says to check it, never what a check of it answers (review 4, F5).
+    expect(r.reason).toContain("inside the release hold: check it with dependency_check before writing it");
+    // The range installs 7.5.14, and from 7.4.6 up every release past the hold on 7.x has the advisory: not held back.
+    expect(r).toMatchObject({ to: "7.5.14", verdict: "proceed" });
+    expect(r.reason).toContain("from 7.4.6 up, that is past the hold");
+    expect(r.reason).toContain("is affected by an advisory of ws whose record declares 7.5.14 clear (7.5.14 lies past a fixed release it names); a security fix is not held back");
   });
 });
 

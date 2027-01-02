@@ -14,7 +14,6 @@
  * - go.mod `// indirect` requirements are transitive, not direct.
  */
 
-import * as fs from "node:fs";
 import * as path from "node:path";
 import {
   compiledIndirect,
@@ -28,6 +27,8 @@ import {
 } from "./live/lockfile-parsers-pygo.js";
 import { readTextFile } from "./live/text-file.js";
 import { pushAll } from "./array-utils.js";
+import { WorkspaceMembersNotRead, cargoMemberDirs } from "./live/cargo-members.js";
+import { withoutTail } from "./text-runs.js";
 
 /** The body of a TOML table (`[name]`) up to the next table header, or null. */
 export function tomlTable(content: string, name: string): string | null {
@@ -59,8 +60,10 @@ function tomlKeys(body: string | null): string[] {
  */
 function requirementNames(arrayBody: string): string[] {
   const names: string[] = [];
-  for (const m of arrayBody.matchAll(/"((?:[^"\\]|\\.)*)"|'([^']*)'/g)) {
-    const name = /^\s*([A-Za-z0-9][A-Za-z0-9._-]*)/.exec(m[1] ?? m[2] ?? "");
+  for (const m of arrayBody.matchAll(/"((?:[^"\\]|\\.)*)("?)|'([^']*)('?)/g)) {
+    // Closed by nothing: neither is a quote of its kind after it.
+    if (!(m[2] || m[4])) continue;
+    const name = /^\s*([A-Za-z0-9][A-Za-z0-9._-]*)/.exec(m[1] ?? m[3] ?? "");
     if (name) names.push(name[1]);
   }
   return names;
@@ -74,7 +77,7 @@ function requirementNames(arrayBody: string): string[] {
  */
 function tomlArray(body: string | null, key: string): string {
   if (!body) return "";
-  const start = new RegExp(`^\\s*${key}\\s*=\\s*\\[`, "m").exec(body);
+  const start = new RegExp(`^[^\\S\\n\\r\\u2028\\u2029]*${key}\\s*=\\s*\\[`, "m").exec(body);
   if (!start) return "";
   let depth = 1;
   let quote: string | null = null;
@@ -109,7 +112,7 @@ export function parsePyprojectDependencies(content: string): { deps: string[]; d
 
   add(deps, requirementNames(tomlArray(tomlTable(content, "project"), "dependencies")));
   const optional = tomlTable(content, "project.optional-dependencies");
-  if (optional) add(deps, requirementNames(optional.replace(/^\s*[A-Za-z0-9_.-]+\s*=/gm, "")));
+  if (optional) add(deps, requirementNames(optional.replace(/^[^\S\n\r\u2028\u2029]*[A-Za-z0-9_.-]+\s*=/gm, "")));
 
   add(deps, tomlKeys(tomlTable(content, "tool.poetry.dependencies")));
   add(devDeps, tomlKeys(tomlTable(content, "tool.poetry.dev-dependencies")));
@@ -119,7 +122,7 @@ export function parsePyprojectDependencies(content: string): { deps: string[]; d
 
   add(devDeps, requirementNames(tomlArray(tomlTable(content, "tool.uv"), "dev-dependencies")));
   const groups = tomlTable(content, "dependency-groups");
-  if (groups) add(devDeps, requirementNames(groups.replace(/^\s*[A-Za-z0-9_.-]+\s*=/gm, "")));
+  if (groups) add(devDeps, requirementNames(groups.replace(/^[^\S\n\r\u2028\u2029]*[A-Za-z0-9_.-]+\s*=/gm, "")));
 
   for (const name of deps) devDeps.delete(name);
   return { deps: [...deps], devDeps: [...devDeps] };
@@ -129,12 +132,12 @@ export function parsePyprojectDependencies(content: string): { deps: string[]; d
 export function parseRequirementNames(content: string): string[] {
   const names: string[] = [];
   for (const raw of content.replace(/\\\r?\n/g, " ").split(/\r?\n/)) {
-    const line = raw.replace(/(^|\s)#.*$/, "").trim();
+    const line = withoutTail(raw, /(^|\s)#/g).trim();
     if (!line || line.startsWith("-")) continue;
     // A URL (`https://host/x-1.0.tar.gz`) or a path (`vendor/x.whl`) names no package: it is not
     // `https` or `vendor` (privacy review 2026-11-24: pypi.org/pypi/https/json was asked).
     if (/^[a-z][a-z0-9+.-]*:/i.test(line)) continue;
-    const m = /^([A-Za-z0-9][A-Za-z0-9._-]*)(?![A-Za-z0-9._-]*[\\/])/.exec(line);
+    const m = /^([A-Za-z0-9][A-Za-z0-9._-]*)(?![A-Za-z0-9._\\/-])/.exec(line);
     if (m) names.push(normalizePythonName(m[1]));
   }
   return [...new Set(names)];
@@ -162,6 +165,8 @@ export function requirementNamesWithIncludes(file: string, root: string = path.d
   const names = parseRequirementNames(content).filter((n) => !compiled || !compiledIndirect(compiled, n));
   for (const { option, target } of requirementOptions(content)) {
     if (option !== "r") continue;
+    // (One that is not there is in `visited` too.)
+    if (visited.size >= MAX_DECLARING_FILES) break;
     const included = confinedInclude(path.dirname(file), target, root);
     if (included) pushAll(names, requirementNamesWithIncludes(included, root, visited));
   }
@@ -197,8 +202,13 @@ export function declaredRequirements(cwd: string): { deps: string[]; devDeps: st
     }
     const compiled = compiledRequirements(content);
     listed.set(key, parseRequirementNames(content).filter((n) => !compiled || !compiledIndirect(compiled, n)));
-    for (const { option, target } of requirementOptions(content)) {
-      const included = option === "r" ? confinedInclude(path.dirname(file), target, cwd) : null;
+    // One file included on many lines is looked for once, and none past the bound: 250 KB of includes held a ping for 22 s.
+    const looked = new Set<string>();
+    for (const { option, target, written } of requirementOptions(content)) {
+      if (listed.size >= MAX_DECLARING_FILES) break;
+      if (option !== "r" || looked.has(written)) continue;
+      looked.add(written);
+      const included = confinedInclude(path.dirname(file), target, cwd);
       if (!included) continue;
       includes.push({ from: key, to: path.resolve(included) });
       read(included);
@@ -223,61 +233,48 @@ export function parseGoModDirectDeps(content: string): string[] {
 /**
  * Dependencies of a Cargo workspace root: `[workspace.dependencies]` plus the
  * `[dependencies]`/`[dev-dependencies]`/`[build-dependencies]` of every member
- * (`members = ["crates/*", "app"]`, one-level `*` globs). Member crates
- * themselves are excluded: they are this project's own code.
+ * (as cargo lists them, cargo-members.ts). Member crates themselves are excluded: they are this project's own code.
  */
-export function cargoWorkspaceDeps(root: string, content: string): { deps: string[]; devDeps: string[] } {
-  const workspace = tomlTable(content, "workspace");
-  if (workspace === null) return { deps: [], devDeps: [] };
+export function cargoWorkspaceDeps(root: string, content: string): { deps: string[]; devDeps: string[]; membersNotRead?: true } {
   const deps = new Set(tomlKeys(tomlTable(content, "workspace.dependencies")));
   const devDeps = new Set<string>();
   const memberNames = new Set<string>();
 
-  const members = [...tomlArray(workspace, "members").matchAll(/["']([^"']+)["']/g)].map((m) => m[1]);
-  for (const pattern of members) {
-    for (const dir of expandMemberGlob(root, pattern)) {
-      let manifest: string;
-      try {
-        manifest = readTextFile(path.join(dir, "Cargo.toml"));
-      } catch {
-        continue;
-      }
-      const name = /^name\s*=\s*"([^"]+)"/m.exec(tomlTable(manifest, "package") ?? "")?.[1];
-      if (name) memberNames.add(name);
-      // build-dependencies run at build time on every machine that builds the crate: they are not
-      // dev-only (the app reads them as normal), and discounting them hid memoffset with
-      // include_dev: false (audit 6.2.5 F-3).
-      for (const section of ["dependencies", "build-dependencies"]) {
-        for (const dep of tomlKeys(tomlTable(manifest, section))) deps.add(dep);
-      }
-      for (const dep of tomlKeys(tomlTable(manifest, "dev-dependencies"))) devDeps.add(dep);
+  // Members that are not known (past a bound, or cargo reads no list in the text) add no names here, as those of a root
+  // that cannot be read. What this reader gives is which names are direct dependencies: with a lockfile every crate is
+  // still read from it, and with none the private-source rules read the same list with the same bounds, and withhold the
+  // workspace's names with the reason (private-packages.ts manifestPrivateSources).
+  let members: string[] = [];
+  let membersNotRead = false;
+  const indirect = new Set<string>();
+  try {
+    members = cargoMemberDirs(root, content, { indirect });
+  } catch (error) {
+    if (!(error instanceof WorkspaceMembersNotRead)) throw error;
+    membersNotRead = true;
+  }
+  // `members = ["../outside/*"]` was followed out of the project: manifests outside it were read and their dependency
+  // names sent to the registries (audit 6.2.5 C-4). A member must resolve inside, through a link too: asked of the disk
+  // only for one whose path does not say it (two real paths for each of 2,048 members took 6 s).
+  for (const dir of members.filter((d) => !indirect.has(d) || confinedInclude(root, path.relative(root, d), root) !== null)) {
+    let manifest: string;
+    try {
+      manifest = readTextFile(path.join(dir, "Cargo.toml"));
+    } catch {
+      continue;
     }
+    const name = /^name\s*=\s*"([^"]+)"/m.exec(tomlTable(manifest, "package") ?? "")?.[1];
+    if (name) memberNames.add(name);
+    // build-dependencies run at build time on every machine that builds the crate: they are not
+    // dev-only (the app reads them as normal), and discounting them hid memoffset with
+    // include_dev: false (audit 6.2.5 F-3).
+    for (const section of ["dependencies", "build-dependencies"]) {
+      for (const dep of tomlKeys(tomlTable(manifest, section))) deps.add(dep);
+    }
+    for (const dep of tomlKeys(tomlTable(manifest, "dev-dependencies"))) devDeps.add(dep);
   }
 
   const strip = (set: Set<string>) => [...set].filter((d) => !memberNames.has(d));
   const runtime = strip(deps);
-  return { deps: runtime, devDeps: strip(devDeps).filter((d) => !runtime.includes(d)) };
-}
-
-/** Member directories for one `members` entry: a path, or a path whose last segment is `*`. */
-function expandMemberGlob(root: string, pattern: string): string[] {
-  // `members = ["../outside/*"]` was followed out of the project: manifests outside it were read
-  // and their dependency names sent to the registries (audit 6.2.5 C-4). Members must resolve inside.
-  const inside = (dir: string) => confinedInclude(root, path.relative(root, dir), root) !== null;
-  return expandMemberGlobUnconfined(root, pattern).filter(inside);
-}
-
-function expandMemberGlobUnconfined(root: string, pattern: string): string[] {
-  if (!pattern.includes("*")) return [path.join(root, pattern)];
-  const star = pattern.indexOf("*");
-  const parent = path.join(root, pattern.slice(0, star));
-  try {
-    return fs
-      .readdirSync(parent, { withFileTypes: true })
-      .filter((e) => e.isDirectory())
-      .map((e) => path.join(parent, e.name))
-      .filter((dir) => fs.existsSync(path.join(dir, "Cargo.toml")));
-  } catch {
-    return [];
-  }
+  return { deps: runtime, devDeps: strip(devDeps).filter((d) => !runtime.includes(d)), ...(membersNotRead ? { membersNotRead: true as const } : {}) };
 }

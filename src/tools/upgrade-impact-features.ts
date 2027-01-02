@@ -12,12 +12,14 @@
  * of them as a feature.
  */
 
-import * as fs from "node:fs";
 import * as path from "node:path";
 
 import { CRATES_USER_AGENT, releaseFeaturesIn, sparseIndexUrl } from "../live/crates-versions.js";
-import { wildcardMatch } from "../live/glob-match.js";
+import { WorkspaceMembersNotRead, cargoMemberDirs } from "../live/cargo-members.js";
+import { projectFileStat } from "../live/text-file.js";
 import type { UpgradeNet } from "../live/upgrade-sources.js";
+import { projectReadFileSync } from "../project-fs.js";
+import { between } from "../text-runs.js";
 
 /** Manifests read per call: the root, the pinning directories and workspace members. */
 const MAX_MANIFESTS = 64;
@@ -34,8 +36,8 @@ function stringsOf(arrayBody: string): string[] {
 
 /** `features = [...]` of one dependency's table body (inline or `[dependencies.x]`). */
 function featuresIn(body: string): string[] {
-  const m = /(?<![\w-])features\s*=\s*\[([^\]]*)\]/.exec(body);
-  return m ? stringsOf(m[1]) : [];
+  const list = between(body, /(?<![\w-])features\s*=\s*\[/, /\]/g);
+  return list !== undefined ? stringsOf(list) : [];
 }
 
 /**
@@ -49,7 +51,8 @@ export function cargoFeaturesInManifest(content: string, crate: string): string[
   const name = escapeRegex(crate);
   const dashOrUnderscore = name.replace(/[-_]/g, "[-_]");
   // Inline tables: `reqwest = { ... }` (TOML 1.1 allows them across lines).
-  for (const m of content.matchAll(/^[ \t]*("?)([A-Za-z0-9_-]+)\1[ \t]*=[ \t]*\{([^}]*)\}/gm)) {
+  for (const m of content.matchAll(/^[ \t]*("?)([A-Za-z0-9_-]+)\1[ \t]*=[ \t]*\{([^}]*)(\}?)/gm)) {
+    if (!m[4]) break;
     const key = m[2];
     const body = m[3];
     const renamed = /(?<![\w-])package\s*=\s*["']([^"']+)["']/.exec(body)?.[1];
@@ -57,7 +60,7 @@ export function cargoFeaturesInManifest(content: string, crate: string): string[
     for (const f of featuresIn(body)) out.add(f);
   }
   // Table form: `[dependencies.reqwest]` / `[target.'cfg(x)'.dependencies.reqwest]`.
-  const header = new RegExp(String.raw`^[ \t]*\[[^\]\n]*dependencies\.["']?${dashOrUnderscore}["']?[ \t]*\][ \t]*$`, "gm");
+  const header = new RegExp(String.raw`^[ \t]*\[[^\]\n\r\u2028\u2029]*dependencies\.["']?${dashOrUnderscore}["']?[ \t]*\][ \t]*$`, "gm");
   for (const m of content.matchAll(header)) {
     const start = (m.index ?? 0) + m[0].length;
     const next = content.slice(start).search(/^[ \t]*\[/m);
@@ -70,85 +73,48 @@ export function cargoFeaturesInManifest(content: string, crate: string): string[
 function readManifest(dir: string): string | null {
   const manifest = path.join(dir, "Cargo.toml");
   try {
-    if (fs.statSync(manifest).size > MAX_MANIFEST_BYTES) return null;
-    return fs.readFileSync(manifest, "utf8");
+    // Judged first (audit 2026-12-22): a folder or file link to a network path or a device is not followed.
+    if (projectFileStat(manifest).size > MAX_MANIFEST_BYTES) return null;
+    return projectReadFileSync(manifest, "utf8");
   } catch {
     return null; // No manifest there, or unreadable: nothing to add.
   }
 }
 
-/** The body of the `[workspace]` table (up to the next table header), or null. */
-function workspaceTable(content: string): string | null {
-  const m = /^[ \t]*\[workspace\][ \t]*(?:#.*)?$/m.exec(content);
-  if (!m) return null;
-  const start = m.index + m[0].length;
-  const next = content.slice(start).search(/^[ \t]*\[/m);
-  return next === -1 ? content.slice(start) : content.slice(start, start + next);
-}
-
-/** `key = [ ... ]` of a table body, as strings (TOML arrays may span lines). */
-function arrayIn(body: string, key: string): string[] {
-  const m = new RegExp(String.raw`(?<![\w-])${key}\s*=\s*\[([^\]]*)\]`).exec(body);
-  return m ? stringsOf(m[1].replace(/#[^\n]*/g, "")) : [];
-}
-
-/** Directories one member pattern may name: more than any real workspace, few enough to stay cheap. */
-const MAX_MEMBER_DIRS = 2000;
-
-/**
- * Directories a member pattern names under `wsRoot`: plain paths and `*` / `?` globs per segment
- * (Cargo's glob members). A directory name holds no separator, so `*` and `?` never cross one.
- * The pattern is a manifest's text: it is matched without building a RegExp (glob-match.ts) and
- * the result is capped, so no pattern can stall the call.
- */
-export function expandMember(wsRoot: string, pattern: string): string[] {
-  let dirs = [wsRoot];
-  for (const segment of pattern.split(/[\\/]+/).filter((s) => s && s !== ".")) {
-    if (dirs.length === 0) break;
-    if (!/[*?]/.test(segment)) {
-      dirs = dirs.map((d) => path.join(d, segment));
-      continue;
-    }
-    dirs = dirs
-      .flatMap((d) => {
-        try {
-          return fs.readdirSync(d, { withFileTypes: true }).filter((e) => e.isDirectory() && wildcardMatch(segment, e.name)).map((e) => path.join(d, e.name));
-        } catch {
-          return [];
-        }
-      })
-      .slice(0, MAX_MEMBER_DIRS);
-  }
-  return dirs;
-}
-
-/**
- * The member directories a workspace manifest at `wsRoot` declares: `[workspace] members`
- * (globs expanded), less `exclude` (readiness audit M3: victauri's members enable
- * `rustls-tls`, none was read).
- */
-function workspaceMembers(wsRoot: string, content: string): string[] {
-  const table = workspaceTable(content);
-  if (!table) return [];
-  const excluded = new Set(arrayIn(table, "exclude").flatMap((p) => expandMember(wsRoot, p)).map((d) => path.resolve(d)));
-  return arrayIn(table, "members")
-    .flatMap((p) => expandMember(wsRoot, p))
-    .map((d) => path.resolve(d))
-    .filter((d) => !excluded.has(d));
-}
-
 /**
  * Features this project enables on `crate`: the Cargo.toml at the project
  * root (workspace dependencies), in each manifest directory that pins the
- * crate directly, and in every member of a workspace either declares.
+ * crate directly, and in every member of a workspace either declares (as cargo reads them, cargo-members.ts; readiness
+ * audit M3: victauri's members enable `rustls-tls`, none was read).
  * Bounded; unreadable manifests are skipped.
  */
-export function projectCargoFeatures(
+export function projectCargoFeatures(root: string | null, crate: string, installed: Array<{ name: string; ecosystem: string; isDirect: boolean; sourceDirs?: string[] }>): string[] {
+  return readCargoFeatures(root, crate, installed).features;
+}
+
+/** The features, and what they were read from: `read` of the `of` manifests found, and the workspace roots whose members are not known. */
+export interface CargoFeaturesRead {
+  features: string[];
+  read: number;
+  of: number;
+  membersNotKnown: string[];
+}
+
+/** What an answer says when the features are of a part of the project's manifests, or null when all were read. */
+export function cargoFeaturesPartNote(found: CargoFeaturesRead): string | null {
+  const parts: string[] = [];
+  if (found.of > found.read) parts.push(`the features were read from ${found.read} of the project's ${found.of} Cargo.toml files, the most this tool reads, so one enabled only in another is not listed`);
+  if (found.membersNotKnown.length > 0) parts.push(`the members of ${found.membersNotKnown.length === 1 ? "a workspace" : `${found.membersNotKnown.length} workspaces`} were not read for features: ${found.membersNotKnown[0]}`);
+  return parts.length > 0 ? parts.join("; ") : null;
+}
+
+export function readCargoFeatures(
   root: string | null,
   crate: string,
   installed: Array<{ name: string; ecosystem: string; isDirect: boolean; sourceDirs?: string[] }>,
-): string[] {
+): CargoFeaturesRead {
   const dirs = new Set<string>();
+  const membersNotKnown: string[] = [];
   if (root) dirs.add(path.resolve(root));
   for (const d of installed) {
     if (d.ecosystem !== "crates.io" || !d.isDirect || d.name.replace(/_/g, "-") !== crate.replace(/_/g, "-")) continue;
@@ -164,9 +130,13 @@ export function projectCargoFeatures(
     const content = readManifest(dir);
     if (content === null) continue;
     for (const f of cargoFeaturesInManifest(content, crate)) out.add(f);
-    for (const member of workspaceMembers(dir, content)) if (!read.has(member)) queue.push(member);
+    try {
+      for (const member of cargoMemberDirs(dir, content)) if (!read.has(member)) queue.push(member);
+    } catch (error) {
+      membersNotKnown.push(`the Cargo.toml in ${path.basename(dir)} ${error instanceof WorkspaceMembersNotRead ? error.reason : "names members that could not be listed"}`);
+    }
   }
-  return [...out].sort();
+  return { features: [...out].sort(), read: read.size, of: new Set([...read, ...queue]).size, membersNotKnown };
 }
 
 /**
@@ -179,7 +149,7 @@ export function cargoFeaturesInDir(dir: string, root: string | null, crate: stri
   if (content === null) return null;
   const out = new Set(cargoFeaturesInManifest(content, crate));
   const name = escapeRegex(crate).replace(/[-_]/g, "[-_]");
-  const inherits = new RegExp(String.raw`^[ \t]*"?${name}"?[ \t]*(?:=[ \t]*\{[^}]*(?<![\w-])workspace\s*=\s*true|\.workspace\s*=\s*true)`, "m").test(content);
+  const inherits = new RegExp(String.raw`^[ \t]*"?${name}"?[ \t]*(?:=[ \t]*\{[^}]{0,4000}(?<![\w-])workspace\s*=\s*true|\.workspace\s*=\s*true)`, "m").test(content);
   if (inherits && root && path.resolve(root) !== path.resolve(dir)) {
     const rootContent = readManifest(root);
     if (rootContent === null) return null;

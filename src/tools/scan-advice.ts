@@ -14,8 +14,9 @@
 import type { FixTargetResult } from "../live/fix-paths.js";
 import { LiveIntelligence } from "../live/index.js";
 import type { VulnerabilityEntry, VulnerabilityScanResult } from "../live/types.js";
+import { finishSteps } from "../live/yield-point.js";
 import { driftAction, groupDriftRows, installDriftAdvisories } from "./install-drift-notes.js";
-import { fixTargetKey, formatScanResult } from "./vulnerability-scan-format.js";
+import { fixTargetKey, formatScanResultSteps } from "./vulnerability-scan-format.js";
 import { scanVerdicts, verifyScanTargets } from "./vulnerability-scan.js";
 
 export interface ScanAdvice {
@@ -41,7 +42,8 @@ export async function scanAdvice(intel: unknown, scan: VulnerabilityScanResult):
   const scanner = intel instanceof LiveIntelligence ? intel : null;
   const [verifiedTargets, verdicts] = scanner ? await Promise.all([verifyScanTargets(scanner, scan), scanVerdicts(scanner, scan)]) : [undefined, undefined];
   const lines = new Map<string, string>();
-  formatScanResult(scan, undefined, { resolution: null, reResolvedThisCall: false, drift: [], includeDev: true, verifiedTargets, verdicts, recommendationsByCopy: lines });
+  const steps = formatScanResultSteps(scan, undefined, { resolution: null, reResolvedThisCall: false, drift: [], includeDev: true, verifiedTargets, verdicts, recommendationsByCopy: lines });
+  await finishSteps(steps);
   // installDriftAdvisories gives one advisory per group of groupDriftRows, in that order: the
   // briefing's words for a reinstall, which name the same command the scan's reinstall line does.
   const groups = groupDriftRows(scan.vulnerabilities);

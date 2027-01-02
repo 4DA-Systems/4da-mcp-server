@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
-import { configTarget, editorTargets, runSetup, writeConfig, type SetupContext } from "../setup.js";
+import { configTarget, editorTargets, runSetup, writeConfig, type SetupContext, launcherPath } from "../setup.js";
 
 let home: string;
 let ctx: SetupContext;
@@ -54,7 +54,7 @@ describe("a symbolic link is written through to where it points", () => {
     expect(result.exitCode).toBe(0);
     expect(lstatSync(config).isSymbolicLink()).toBe(true);
     expect(readlinkSync(config)).toBe(where);
-    expect(JSON.parse(readFileSync(where, "utf8")).mcpServers["4da"].command).toBe("npx");
+    expect(JSON.parse(readFileSync(where, "utf8")).mcpServers["4da"].args).toEqual([launcherPath(ctx)]);
     expect(output()).toContain(`It is a symbolic link: created ${where}, where it points; the link is kept.`);
     expect(readdirSync(dot)).toEqual(["cursor-mcp.json"]);
   });

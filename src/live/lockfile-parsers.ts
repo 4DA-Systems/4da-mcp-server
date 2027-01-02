@@ -24,7 +24,6 @@
  *   which dependency health and upgrade planning read.
  */
 
-import * as fs from "node:fs";
 import * as path from "node:path";
 import { pushAll } from "../array-utils.js";
 import { fileSignature } from "./file-signature.js";
@@ -49,8 +48,15 @@ import { runSteps, STEP_MASK, type Steps } from "./yield-point.js";
 import { emptySource, found, InstanceSet, partialRead, unreadableReason, type DeclaredDependency, type LockfileProblem, type PackageInstance, type VersionSource } from "./lockfile-types.js";
 import { resolvePhp, resolveRuby } from "./lockfile-parsers-rbphp.js";
 import { isMergeConflictError, readManifestText, readTextFile } from "./text-file.js";
-import { isPublicCratesSource, rememberNpmLockLocationsSteps, sourceLabel, type PrivateIndexEntry } from "./private-packages.js";
+import { tablelessLockSources, unreadLockSources, type LockSide } from "./unread-file.js";
+import { isPublicCratesSource, rememberNpmLockLocationsSteps, sourceLabel, UNUSED_PATCH, type PrivateIndexEntry } from "./private-packages.js";
 import type { OsvEcosystem } from "./types.js";
+import { projectExists } from "../project-fs.js";
+import { pushTo } from "./push-to.js";
+import { tomlSyntaxProblem } from "./toml-syntax.js";
+import { between } from "../text-runs.js";
+
+export { tomlSyntaxProblem };
 
 export type { PackageInstance, VersionSource } from "./lockfile-types.js";
 
@@ -99,20 +105,22 @@ export function manifestCandidate(cwd: string, ecosystem: OsvEcosystem): string 
  * is present but could not be read (`problems`). A damaged or conflicted
  * lockfile used to fall through silently to the next candidate or to "no
  * lockfile" (audit B-9): now the answer names the file and the error.
+ * `scanRoot`: the folder this server reads, when it is above `cwd` (resolvePython reads a
+ * requirements include's index options anywhere inside it).
  */
-export function resolveVersionSource(cwd: string, ecosystem: OsvEcosystem): VersionSource {
-  return runSteps(resolveVersionSourceSteps(cwd, ecosystem));
+export function resolveVersionSource(cwd: string, ecosystem: OsvEcosystem, scanRoot?: string): VersionSource {
+  return runSteps(resolveVersionSourceSteps(cwd, ecosystem, scanRoot));
 }
 
 /** resolveVersionSource, pausing inside the readers that can take seconds (pnpm; pre-publish round 10, W11). */
-export function* resolveVersionSourceSteps(cwd: string, ecosystem: OsvEcosystem): Steps<VersionSource> {
+export function* resolveVersionSourceSteps(cwd: string, ecosystem: OsvEcosystem, scanRoot?: string): Steps<VersionSource> {
   let read: VersionSource;
   let thrown: LockfileProblem | null = null;
   try {
-    read = yield* readVersionSourceSteps(cwd, ecosystem);
+    read = yield* readVersionSourceSteps(cwd, ecosystem, scanRoot);
   } catch (error) {
     read = emptySource();
-    const file = (LOCKFILES[ecosystem] ?? []).map((n) => path.join(cwd, n)).find((f) => fs.existsSync(f));
+    const file = (LOCKFILES[ecosystem] ?? []).map((n) => path.join(cwd, n)).find((f) => projectExists(f));
     if (file) thrown = { file, error: describeParseError(file, error) ?? "could not be parsed" };
   }
   // The reader's own problems (a refused requirements include, M4) and the lockfiles it could not read.
@@ -152,7 +160,7 @@ function conflictedInputs(cwd: string, ecosystem: OsvEcosystem, read: VersionSou
   const candidates = [...lockfileCandidates(cwd, ecosystem), ...(CONFLICT_CHECKED_FILES[ecosystem] ?? []).map((name) => path.join(cwd, name))];
   const conflicted = new Set<string>();
   for (const file of new Set(candidates.map((f) => path.resolve(f)))) {
-    if (readFiles.has(file) || !fs.existsSync(file)) continue;
+    if (readFiles.has(file) || !projectExists(file)) continue;
     try {
       // A manifest is read once per signature (readManifestText); a lockfile is read as it is.
       if ((CONFLICT_CHECKED_FILES[ecosystem] ?? []).includes(path.basename(file))) readManifestText(file);
@@ -164,7 +172,7 @@ function conflictedInputs(cwd: string, ecosystem: OsvEcosystem, read: VersionSou
   return conflicted;
 }
 
-function* readVersionSourceSteps(cwd: string, ecosystem: OsvEcosystem): Steps<VersionSource> {
+function* readVersionSourceSteps(cwd: string, ecosystem: OsvEcosystem, scanRoot?: string): Steps<VersionSource> {
   switch (ecosystem) {
     case "npm":
       return yield* resolveNpmSteps(cwd);
@@ -179,7 +187,7 @@ function* readVersionSourceSteps(cwd: string, ecosystem: OsvEcosystem): Steps<Ve
       return read;
     }
     case "PyPI":
-      return resolvePython(cwd);
+      return resolvePython(cwd, scanRoot);
     case "Go":
       return resolveGo(cwd);
     case "RubyGems":
@@ -376,7 +384,7 @@ function unreadLockfiles(cwd: string, ecosystem: OsvEcosystem, read: VersionSour
       if (ecosystem === "PyPI") continue;
       break; // everything after it ranks lower (resolveNpm compares those itself)
     }
-    if (!fs.existsSync(file) || named.has(path.resolve(file))) continue;
+    if (!projectExists(file) || named.has(path.resolve(file))) continue;
     // A yarn.lock whose entries were all skipped for length: named with the count, even when the file is short (L5).
     const skipped = name === "yarn.lock" ? yarnSkips(file) : 0;
     if (skipped > 0) {
@@ -664,7 +672,7 @@ function* resolveNpmSteps(cwd: string): Steps<VersionSource> {
   let conflicted = false;
   for (const reader of NPM_LOCK_READERS) {
     const file = path.join(cwd, reader.name);
-    if (!fs.existsSync(file)) continue;
+    if (!projectExists(file)) continue;
     if (chosen) {
       others.push(reader.name);
       continue;
@@ -696,7 +704,7 @@ function* resolveNpmSteps(cwd: string): Steps<VersionSource> {
   // No readable lockfile. A binary bun.lockb pins everything, but not in a form this server reads.
   const bunBinary = path.join(cwd, BUN_BINARY_LOCK);
   const problems: LockfileProblem[] = [...emptied];
-  if (fs.existsSync(bunBinary)) {
+  if (projectExists(bunBinary)) {
     problems.push({
       file: bunBinary,
       error: "bun.lockb is Bun's binary lockfile, which this server cannot read: run `bun install --save-text-lockfile` (Bun 1.2 or later) to write bun.lock, then scan again",
@@ -705,7 +713,7 @@ function* resolveNpmSteps(cwd: string): Steps<VersionSource> {
 
   // No lockfile: package.json declares ranges, not installed versions.
   const pkgPath = path.join(cwd, "package.json");
-  if (!conflicted && fs.existsSync(pkgPath)) {
+  if (!conflicted && projectExists(pkgPath)) {
     const declared = new Map<string, string>();
     const uncheckable: NonRegistryEntry[] = [];
     const aliases = new Map<string, string>();
@@ -823,7 +831,7 @@ function lockfileConflicts(cwd: string, chosen: { name: string; read: NpmLockRea
     });
   }
   const bunBinary = path.join(cwd, BUN_BINARY_LOCK);
-  if (chosen.name !== "bun.lock" && fs.existsSync(bunBinary)) {
+  if (chosen.name !== "bun.lock" && projectExists(bunBinary)) {
     problems.push({
       file: bunBinary,
       conflict: true,
@@ -1074,17 +1082,18 @@ interface CargoPackage {
  * Every `[[package]]` table in a Cargo.lock, read field by field. The old
  * reader required `name` and `version` on consecutive lines; that holds for
  * cargo's own writer, but the table is TOML and nothing else guarantees it.
+ * `table`: the same of its `[[patch.unused]]` tables, the patches nothing took.
  */
-export function parseCargoLockPackages(content: string): CargoPackage[] {
+export function parseCargoLockPackages(content: string, table: "package" | "patch.unused" = "package"): CargoPackage[] {
   const packages: CargoPackage[] = [];
-  for (const block of content.split(/^\[\[package\]\]\s*$/m).slice(1)) {
+  for (const block of content.split(table === "package" ? /^\[\[package\]\]\s*$/m : /^\[\[patch\.unused\]\]\s*$/m).slice(1)) {
     const body = block.split(/^\[(?!\[package\]\])/m)[0];
     const field = (key: string) => new RegExp(`^${key}\\s*=\\s*"([^"]*)"`, "m").exec(body)?.[1] ?? null;
     const name = field("name");
     const version = field("version");
     if (!name || !version) continue;
-    const depsMatch = /^dependencies\s*=\s*\[([\s\S]*?)\]/m.exec(body);
-    const dependencies = depsMatch ? [...depsMatch[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]) : [];
+    const listed = between(body, /^dependencies\s*=\s*\[/m, /\]/g);
+    const dependencies = listed !== undefined ? [...listed.matchAll(/"([^"]+)"/g)].map((m) => m[1]) : [];
     packages.push({ name, version, source: field("source"), dependencies });
   }
   return packages;
@@ -1265,9 +1274,34 @@ function cargoLockMissingDeclared(cwd: string, packages: CargoPackage[]): string
   return cargoDeclaredPackages(manifest).filter((name) => !locked.has(foldCrateName(name))).sort();
 }
 
+/** A crate from a registry other than crates.io, or from git, as a private entry; null for one from crates.io. */
+function cargoPrivateEntry(pkg: CargoPackage, lockPath: string): PrivateIndexEntry | null {
+  // Local code is no crates.io release: its name is never sent either (R8: a path workspace member
+  // went to crates.io and OSV.dev from dependency_check, upgrade_impact and the briefing).
+  if (pkg.source === null) return { name: pkg.name, version: pkg.version, registry: "local code (a workspace member or path dependency)", file: lockPath, local: true };
+  return isPublicCratesSource(pkg.source) ? null : { name: pkg.name, version: pkg.version, registry: sourceLabel(pkg.source), file: lockPath };
+}
+
+/**
+ * A patch cargo recorded as not used is the project's own crate all the same, from a folder, git or another registry
+ * (review E1's M1, 2026-12-27; in 6.7.2 too). Local code, so a crate the lockfile installs under that name stays looked up.
+ */
+function unusedPatchEntries(content: string, lockPath: string): PrivateIndexEntry[] {
+  if (!content.includes("[[patch.unused]]")) return [];
+  return parseCargoLockPackages(content, "patch.unused").map(({ name }) => ({ name, version: null, registry: UNUSED_PATCH, file: lockPath, local: true as const }));
+}
+
+/** One side of a Cargo.lock in a merge conflict, read as a Cargo.lock of its own; null when it is not one. */
+function cargoLockSide(content: string, lockPath: string): LockSide | null {
+  const packages = parseCargoLockPackages(content);
+  if (packages.length === 0 || tomlSyntaxProblem(content) !== null) return null;
+  const entries = packages.map((pkg) => cargoPrivateEntry(pkg, lockPath));
+  return { entries: [...entries.filter((e): e is PrivateIndexEntry => e !== null), ...unusedPatchEntries(content, lockPath)], fromPublic: packages.filter((_, i) => entries[i] === null).map((pkg) => pkg.name) };
+}
+
 function resolveRust(cwd: string): VersionSource {
   const lockPath = path.join(cwd, "Cargo.lock");
-  if (!fs.existsSync(lockPath)) {
+  if (!projectExists(lockPath)) {
     return resolveRustFromManifest(cwd);
   }
 
@@ -1281,30 +1315,30 @@ function resolveRust(cwd: string): VersionSource {
     if (packages.length === 0) {
       // Cargo writes at least the project's own package: a lockfile with none was not read at all.
       const error = describeParseError(lockPath, null) ?? "it holds no [[package]] table, and cargo always writes at least the project's own: it is truncated or not a Cargo.lock";
-      return { ...emptySource(), problems: [{ file: lockPath, error }] };
+      const hidden = tablelessLockSources(lockPath, content);
+      return { ...emptySource(), problems: [{ file: lockPath, error }], ...(hidden.length > 0 ? { privateIndex: hidden } : {}) };
     }
     const damage = cargoLockDamage(content, packages, cargoLockMissingDeclared(cwd, packages));
     if (damage) problems.push(partialRead(lockPath, damage.reason, damage.missing, damage.behindManifest === true));
     const versionsByName = new Map<string, string[]>();
-    // Cargo writes `source` on every registry or git package. In a file it
-    // wrote, a package with none is a workspace member or path dependency:
-    // local code, not a release, so no advisory can be about it. A lockfile
-    // with no `source` anywhere was not written by cargo; keep everything.
-    const cargoWritten = packages.some((pkg) => pkg.source !== null);
-    const isLocal = (pkg: CargoPackage) => cargoWritten && pkg.source === null;
+    // Cargo writes `source` on every registry or git package, in each of its lockfile formats; one with
+    // none is a workspace member or a path dependency: local code, not a release, so no advisory can be
+    // about it. Also where NO package has one: that is the lockfile of a project of local crates only, a new
+    // `cargo new` before its first dependency. It was taken for a file cargo did not write, and the scan sent
+    // every name in it (review C1 of 2026-12-27, F1; in 6.7.2 too). The head of the file does not decide it:
+    // cargo 1.97 reads one without the `@generated` line and without a `version` (format 1) the same way, and
+    // stops at a registry dependency written with no `source` ("no matching package").
+    const isLocal = (pkg: CargoPackage) => pkg.source === null;
     for (const pkg of packages) {
-      // Local code is no crates.io release: its name is never sent either (R8: a path workspace member
-      // went to crates.io and OSV.dev from dependency_check, upgrade_impact and the briefing).
-      if (isLocal(pkg)) {
-        privateIndex.push({ name: pkg.name, version: pkg.version, registry: "local code (a workspace member or path dependency)", file: lockPath, local: true });
-        continue;
-      }
       // From a registry other than crates.io, or from git: private (private-packages.ts). Kept as
       // an instance so the set is whole; the live layer leaves it out of every lookup.
-      if (pkg.source && !isPublicCratesSource(pkg.source)) privateIndex.push({ name: pkg.name, version: pkg.version, registry: sourceLabel(pkg.source), file: lockPath });
+      const own = cargoPrivateEntry(pkg, lockPath);
+      if (own) privateIndex.push(own);
+      if (isLocal(pkg)) continue;
       instances.add(pkg.name, pkg.version);
-      versionsByName.set(pkg.name, [...(versionsByName.get(pkg.name) ?? []), pkg.version]);
+      pushTo(versionsByName, pkg.name, pkg.version);
     }
+    pushAll(privateIndex, unusedPatchEntries(content, lockPath));
     // The version a direct dependency resolves to: the one a workspace member
     // names. Cargo writes "name version" when two versions coexist, else "name".
     for (const member of packages.filter(isLocal)) {
@@ -1320,8 +1354,9 @@ function resolveRust(cwd: string): VersionSource {
       if (!versions.has(name)) versions.set(name, list[0]);
     }
   } catch (error) {
-    // Present and not read: it is the source of nothing, and the answer says why.
-    return { ...emptySource(), problems: [{ file: lockPath, error: describeParseError(lockPath, error) ?? "could not be parsed" }] };
+    // Present and not read: it is the source of nothing, and the answer says why. What it could make private is withheld.
+    const hidden = unreadLockSources(lockPath, error, (text) => cargoLockSide(text, lockPath));
+    return { ...emptySource(), problems: [{ file: lockPath, error: describeParseError(lockPath, error) ?? "could not be parsed" }], ...(hidden.length > 0 ? { privateIndex: hidden } : {}) };
   }
 
   return found(versions, instances, lockPath, "lockfile", {
@@ -1330,10 +1365,28 @@ function resolveRust(cwd: string): VersionSource {
   });
 }
 
+/**
+ * One line of a dependency table: `name = "1.0"`, or `name = { ..., version = "1.0", ... }`; null when it is neither.
+ *
+ * Read in two steps, each of which reads the line once. It was one regular expression
+ * (`^\s*(name)\s*=\s*(?:"([^"]+)"|.*?\bversion\s*=\s*"([^"]+)")`) whose blanks after the `=` could be given to the
+ * part after them one at a time: a line of `k=` and 80,000 blanks in a Cargo.toml with no lockfile took 3.6 s, with
+ * the server's other requests waiting (the lead's sweep of long lines, 2026-12-28, after the second review of the
+ * readers found the same kind in the catalog reader; in 6.7.2 too). The same answers as that expression: held against
+ * it on made-up lines in the test.
+ */
+export function cargoDeclaredEntry(line: string): { name: string; spec: string } | null {
+  const head = /^\s*([a-zA-Z_][\w-]*)\s*=/.exec(line);
+  if (!head) return null;
+  const rest = line.slice(head[0].length);
+  const spec = /^\s*"([^"]+)"/.exec(rest)?.[1] ?? /\bversion\s*=\s*"([^"]+)"/.exec(rest)?.[1];
+  return spec === undefined ? null : { name: head[1], spec };
+}
+
 function resolveRustFromManifest(cwd: string): VersionSource {
   const declared = new Map<string, string>();
   const cargoPath = path.join(cwd, "Cargo.toml");
-  if (!fs.existsSync(cargoPath)) return emptySource();
+  if (!projectExists(cargoPath)) return emptySource();
 
   let manifest: string;
   try {
@@ -1353,9 +1406,8 @@ function resolveRustFromManifest(cwd: string): VersionSource {
       continue;
     }
     if (!inDeps) continue;
-    const match = /^\s*([a-zA-Z_][\w-]*)\s*=\s*(?:"([^"]+)"|.*?\bversion\s*=\s*"([^"]+)")/.exec(line);
-    const spec = match?.[2] ?? match?.[3];
-    if (match && spec && /^[=^~]?\s*\d/.test(spec)) declared.set(match[1], spec);
+    const entry = cargoDeclaredEntry(line);
+    if (entry && /^[=^~]?\s*\d/.test(entry.spec)) declared.set(entry.name, entry.spec);
   }
 
   // Cargo reads "1.0" as "^1.0": only "=1.2.3" names one version.
@@ -1388,97 +1440,8 @@ function manifestRanges(cwd: string): Array<[string, string]> {
  */
 function extractVersionFromSpec(spec: string): string | null {
   if (!spec) return null;
-  const match = spec.match(/(\d+\.\d+\.\d+(?:-[\w.]+)?)/);
+  const match = spec.match(/(?<!\d)(\d+\.\d+\.\d+(?:-[\w.]+)?)/);
   return match ? match[1] : null;
-}
-
-/** A TOML key on the left of `=`: bare, quoted, or dotted parts of either. */
-const TOML_KEY = /^\s*(?:[A-Za-z0-9_-]+|"(?:[^"\\]|\\.)*"|'[^']*')(?:\s*\.\s*(?:[A-Za-z0-9_-]+|"(?:[^"\\]|\\.)*"|'[^']*'))*\s*=/;
-/** A table header on one line: `[a.b]`, `[[a]]`, `[a."b c"]`, with an optional comment. */
-const TOML_HEADER = /^\s*\[\[?\s*(?:[A-Za-z0-9_-]+|"(?:[^"\\]|\\.)*"|'[^']*')(?:\s*\.\s*(?:[A-Za-z0-9_-]+|"(?:[^"\\]|\\.)*"|'[^']*'))*\s*\]\]?\s*(?:#.*)?$/;
-
-/**
- * Why a TOML manifest (Cargo.toml, pyproject.toml) is not valid TOML, or null when nothing says so.
- * Not a full parser: it checks what a hand edit breaks (a table header left open, an array or inline
- * table never closed, a string left open at the end of its line, a line that is neither a header nor
- * `key = value`), which is what made a project read as having no dependencies (review 2026-11-24).
- */
-/**
- * Where a multi-line string that is open at `from` closes on `line` (the index just past its
- * delimiter), or -1. TOML 1.0: in a basic string (`"""`) a backslash escapes the next character
- * (`\"""` is not a close), and one or two quotes right before the closing three belong to the
- * string (`"""He said "hi""""`, `""""" `): the close is the last three of a run of up to five
- * (re-check 2026-11-24: both were called "not closed", a valid Cargo.toml then UNREADABLE).
- */
-function multilineClose(line: string, from: number, triple: string): number {
-  const quote = triple[0];
-  for (let i = from; i < line.length; i++) {
-    if (quote === '"' && line[i] === "\\") {
-      i++;
-      continue;
-    }
-    if (line.startsWith(triple, i)) {
-      let end = i + 3;
-      while (end < line.length && line[end] === quote && end - i < 5) end++;
-      return end;
-    }
-  }
-  return -1;
-}
-
-export function tomlSyntaxProblem(content: string): string | null {
-  let depth = 0;
-  let multiline: string | null = null;
-  const lines = content.split(/\r?\n/);
-  for (let i = 0; i < lines.length; i++) {
-    let line = lines[i];
-    if (multiline) {
-      const end = multilineClose(line, 0, multiline);
-      if (end < 0) continue;
-      line = line.slice(end);
-      multiline = null;
-    } else if (depth === 0) {
-      const t = line.trim();
-      if (t === "" || t.startsWith("#")) continue;
-      if (t.startsWith("[")) {
-        if (!TOML_HEADER.test(t)) return `line ${i + 1} is a table header that is not closed or not valid (${t.slice(0, 60)})`;
-        continue;
-      }
-      const key = TOML_KEY.exec(line);
-      if (!key) return `line ${i + 1} is neither a table header nor \`key = value\` (${t.slice(0, 60)})`;
-      line = line.slice(key[0].length);
-      if (line.trim() === "") return `line ${i + 1} has no value after \`=\``;
-    }
-    for (let j = 0; j < line.length; j++) {
-      const ch = line[j];
-      if (ch === "#") break;
-      if (ch === '"' || ch === "'") {
-        const triple = line.slice(j, j + 3);
-        if (triple === '"""' || triple === "'''") {
-          const end = multilineClose(line, j + 3, triple);
-          if (end < 0) {
-            multiline = triple;
-            break;
-          }
-          j = end - 1;
-          continue;
-        }
-        let k = j + 1;
-        while (k < line.length && line[k] !== ch) k += ch === '"' && line[k] === "\\" ? 2 : 1;
-        if (k >= line.length) return `line ${i + 1} ends inside a string`;
-        j = k;
-        continue;
-      }
-      if (ch === "[" || ch === "{") depth++;
-      else if (ch === "]" || ch === "}") {
-        depth--;
-        if (depth < 0) return `line ${i + 1} closes a bracket that was never opened`;
-      }
-    }
-  }
-  if (multiline) return "a multi-line string is not closed at the end of the file";
-  if (depth > 0) return "an array or inline table is not closed at the end of the file";
-  return null;
 }
 
 /**

@@ -19,6 +19,7 @@ import { advisoryAffects, isPrereleaseVersion } from "../live/osv-ranges.js";
 import { lockedVersions, parsePep508, pythonSpecAdmits } from "../live/pygo-parents.js";
 import { compareVersions } from "../live/version-compare.js";
 import { pythonMarkerHolds } from "./upgrade-plan-runnable.js";
+import { pushTo } from "../live/push-to.js";
 
 export interface PoetryMove {
   /** "held": the refresh adds advisories; "unknown": what it moves could not be read. */
@@ -53,7 +54,7 @@ export async function poetryRefreshMoves(
     if (!r || r.extra || r.spec === "") continue;
     const marker = raw.includes(";") ? raw.slice(raw.indexOf(";") + 1) : "";
     if (python.lowest && pythonMarkerHolds(marker, python.lowest) === false) continue;
-    byName.set(r.name, [...(byName.get(r.name) ?? []), r.spec]);
+    pushTo(byName, r.name, r.spec);
   }
   for (const [dep, specs] of byName) {
     const locked = lockedVersions(lockfile, dep);

@@ -38,9 +38,11 @@ jobs:
           # first 22.x with node:sqlite unflagged, its one SQLite driver.
           - { os: ubuntu-latest, node: "22.13" }
     runs-on: ${{ matrix.os }}
-    # The suite takes about 10 minutes on Linux, 19 on Windows and more than 20 on
-    # macOS since the vendored review sets (15,700 tests).
-    timeout-minutes: 45
+    # The suite (26,750 tests on 2026-12-27) takes 18 to 31 minutes on Linux, 30 on
+    # Windows and 40 on macOS on an ordinary hosted runner. A slow Windows runner ran
+    # every file 1.4 times as long that day and was stopped at the former limit of 45
+    # minutes with 844 of 846 files passed and none failed (run 51996380829).
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4
 

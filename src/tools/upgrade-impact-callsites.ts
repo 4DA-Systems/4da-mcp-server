@@ -21,6 +21,8 @@ import * as path from "node:path";
 import { IgnoreRules } from "../gitignore.js";
 import type { UpgradeEcosystem } from "../live/upgrade-sources.js";
 import { scanGoSource, scanPythonSource } from "./upgrade-impact-imports.js";
+import { projectReadFile, projectReaddirSync, projectStat } from "../project-fs.js";
+import { between } from "../text-runs.js";
 
 const SKIP_DIRS = new Set([
   "node_modules", "target", ".git", "dist", "build", "out", ".next",
@@ -58,14 +60,14 @@ const IDENT = /^[A-Za-z_$][\w$]*$/;
 
 /** Names from an import clause: `Def`, `* as ns`, `{ a, b as c, type D }`. Imported names, not local aliases. */
 function parseImportClause(clause: string, into: Set<string>): void {
-  const braces = /\{([^}]*)\}/.exec(clause);
-  if (braces) {
-    for (const part of braces[1].split(",")) {
-      const name = part.trim().replace(/^type\s+/, "").split(/\s+as\s+/)[0].trim();
+  const braces = between(clause, /\{/, /\}/g);
+  if (braces !== undefined) {
+    for (const part of braces.split(",")) {
+      const name = part.trim().replace(/^type\s+/, "").split(/(?<!\s)\s+as\s+/)[0].trim();
       if (IDENT.test(name) && name !== "default") into.add(name);
     }
   }
-  const outside = clause.replace(/\{[^}]*\}/g, "").replace(/^\s*type\s+/, "");
+  const outside = clause.replace(/\{[^}]*(\}?)/g, (all, closed: string) => (closed ? "" : all)).replace(/^\s*type\s+/, "");
   const ns = /\*\s+as\s+([A-Za-z_$][\w$]*)/.exec(outside);
   if (ns) into.add(ns[1]);
   const def = /^\s*([A-Za-z_$][\w$]*)\s*(?:,|$)/.exec(outside);
@@ -113,7 +115,7 @@ export function scanNpmSource(source: string, pkg: string, symbols: Set<string>)
 function useTreeLeaves(tree: string, into: Set<string>): void {
   const flat = tree.replace(/[{}]/g, ",");
   for (const part of flat.split(",")) {
-    const pathPart = part.trim().split(/\s+as\s+/)[0].trim();
+    const pathPart = part.trim().split(/(?<!\s)\s+as\s+/)[0].trim();
     if (pathPart.endsWith("::")) continue; // `models::{…}` — the group's members are the leaves
     const leaf = pathPart.split("::").filter(Boolean).pop();
     if (leaf && /^[A-Za-z_]\w*$/.test(leaf) && leaf !== "self" && leaf !== "super" && leaf !== "crate") {
@@ -154,7 +156,7 @@ function listSources(root: string, exts: Set<string>, budget: { left: number }):
     ignore.load(rel);
     let entries: fs.Dirent[];
     try {
-      entries = fs.readdirSync(dir, { withFileTypes: true });
+      entries = projectReaddirSync(dir, { withFileTypes: true });
     } catch {
       continue;
     }
@@ -220,9 +222,9 @@ export async function scanCallSites(
       const file = files[next++];
       let source: string;
       try {
-        const stat = await fs.promises.stat(file);
+        const stat = await projectStat(file);
         if (stat.size > MAX_FILE_BYTES) continue;
-        source = await fs.promises.readFile(file, "utf8");
+        source = await projectReadFile(file, "utf8");
       } catch {
         continue;
       }

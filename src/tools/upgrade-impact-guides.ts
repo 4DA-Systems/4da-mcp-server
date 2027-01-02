@@ -6,12 +6,13 @@
  * through sanitizeThirdParty.
  */
 
-import * as fs from "node:fs";
 import * as path from "node:path";
 import { classifyEntry } from "../live/changelog-classify.js";
 import { guideOrder, guideRank, lineRelation, parseGuideSections, textRelation, versionLines, type DocSection, type UpgradeSpan } from "../live/upgrade-guides.js";
 import { sanitizeThirdParty } from "../untrusted-text.js";
 import { distinctiveName, relevantSymbols } from "./upgrade-impact-report.js";
+import { projectReadFile, projectStat } from "../project-fs.js";
+import { withoutTail } from "../text-runs.js";
 
 export interface GuideDoc {
   origin: "archive" | "repository";
@@ -78,7 +79,7 @@ const BREAKING_WORDS = /\b(?:remov|drop|renam|no longer|replac|deprecat|breaking
 export function codeNames(heading: string, prose: string): string[] {
   const names = new Set<string>();
   const add = (raw: string) => {
-    const last = raw.replace(/\(.*$/, "").split(/[.:#/]+/).filter(Boolean).pop() ?? "";
+    const last = withoutTail(raw, /\(/g).split(/[.:#/]+/).filter(Boolean).pop() ?? "";
     if (/^[A-Za-z_]\w{3,40}$/.test(last) && !COMMON_NAMES.has(last.toLowerCase())) names.add(last);
   };
   for (const m of `${heading}\n${prose}`.matchAll(/`([^`\n]{1,80})`/g)) add(m[1].trim());
@@ -92,7 +93,7 @@ export function codeNames(heading: string, prose: string): string[] {
  */
 export function memberShapedNames(text: string, imported: ReadonlySet<string> = new Set()): string[] {
   const out = new Set<string>();
-  for (const m of text.matchAll(/`+([^`\n]{1,80})`+/g)) {
+  for (const m of text.matchAll(/(?<!`)`+([^`\n]{1,80})`+/g)) {
     const span = m[1].trim();
     const call = /^(?:[A-Za-z_][\w]*(?:\.|::))*([A-Za-z_]\w{2,40})\(\s*\)$/.exec(span);
     const lead = /^\.([A-Za-z_]\w{2,40})$/.exec(span);
@@ -131,9 +132,9 @@ export async function projectNamesUsed(root: string | null, files: ReadonlyArray
       try {
         const abs = path.resolve(base, f.path);
         if (abs !== base && !abs.startsWith(base + path.sep)) return;
-        const stat = await fs.promises.stat(abs);
+        const stat = await projectStat(abs);
         if (!stat.isFile() || stat.size > 1024 * 1024) return;
-        namesUsedIn(await fs.promises.readFile(abs, "utf8"), names);
+        namesUsedIn(await projectReadFile(abs, "utf8"), names);
       } catch {
         // an unreadable file adds no names
       }
@@ -188,7 +189,7 @@ function excerpt(prose: string, matched: string[], max: number): string {
 }
 
 /** Words that say a document is about upgrading this package, as opposed to a feature named "migration". */
-const UPGRADE_WORDS = /upgrad|what'?s[-_ ]?new|whatsnew|breaking[-_ ]?changes?|release[-_ ]?notes|changelog|migrat\w*[-_ ](?:to|from|guide)|migration[-_ ]guide|migrating\b/i;
+const UPGRADE_WORDS = /upgrad|what'?s[-_ ]?new|whatsnew|breaking[-_ ]?changes?|release[-_ ]?notes|changelog|migrat\w{0,300}[-_ ](?:to|from|guide)|migration[-_ ]guide|migrating\b/i;
 
 /**
  * Whether a document found by its path is a guide to this upgrade. Its path names a crossed (or the

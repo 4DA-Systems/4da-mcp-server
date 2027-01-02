@@ -99,7 +99,29 @@ const POINTERS: Array<[RegExp, (o: Json) => boolean, string]> = [
   [/\bsee from_version_note\b/, (o) => Boolean(o.from_version_note), ""],
   [/\bsee installed_copies\b/, (o) => Boolean(o.installed_copies), ""],
   [/\bin migration_guides\b/, (o) => Array.isArray(o.migration_guides) && o.migration_guides.length > 0, ""],
+  // The advisories the target keeps, which the summary counts (F-UI-2).
+  [/\(advisories_remaining\)/, (o) => Array.isArray(o.advisories_remaining) && o.advisories_remaining.length > 0, ""],
 ];
+
+/**
+ * The text without the clauses that hold `re` (what replacing `[;,]?[^;]*<re>[^;.]*` everywhere gave): from the semicolon before each to the semicolon
+ * or full stop after its last one. Read forward once (the expression read a clause again from each of its characters).
+ */
+export function withoutClauses(text: string, re: RegExp): string {
+  const each = new RegExp(re.source, "g");
+  let out = "";
+  let done = 0;
+  for (let m = each.exec(text); m; m = each.exec(text)) {
+    const open = m.index === 0 ? -1 : text.lastIndexOf(";", m.index - 1);
+    out += text.slice(done, open > done ? open : done);
+    const close = text.indexOf(";", m.index + m[0].length);
+    let end = m.index + m[0].length;
+    for (let last = each.exec(text); last && (close < 0 || last.index + last[0].length <= close); last = each.exec(text)) end = last.index + last[0].length;
+    while (end < text.length && text[end] !== ";" && text[end] !== ".") end++;
+    each.lastIndex = done = end;
+  }
+  return out + text.slice(done);
+}
 
 function checkPointers(where: string, o: Json, fields: string[], v: string[]): void {
   for (const f of fields) {
@@ -112,7 +134,7 @@ function checkPointers(where: string, o: Json, fields: string[], v: string[]): v
           v.push(`${where}: ${f} points to ${re.source.replace(/\\b/g, "")}, which this answer does not have`);
           holder[key] = replacement
             ? (holder[key] as string).replace(/is returned raw in raw_documents/g, replacement).replace(/returned as raw text in raw_documents/g, "returned raw (not shown here)")
-            : (holder[key] as string).replace(new RegExp(`[;,]?[^;]*${re.source}[^;.]*`, "g"), "");
+            : withoutClauses(holder[key] as string, re);
         }
       }
     }
@@ -229,7 +251,7 @@ function checkRaw(where: string, o: Json, v: string[]): void {
   for (const s of (o.changelog_sources ?? []) as Json[]) {
     let r = String(s.result ?? "");
     // C12
-    const around = /the text around ([^;()]+?) is returned raw in raw_documents/.exec(r);
+    const around = /the text around ([^;()]{1,300}?) is returned raw in raw_documents/.exec(r);
     if (around && docs.length > 0) {
       const named = around[1].replace(/ and \d+ more$/, "").split(/,\s*/).filter(Boolean);
       // Any spelling the retriever accepts ("2.0.0 rc0" for 2.0.0-rc.0).
@@ -264,7 +286,7 @@ function checkRaw(where: string, o: Json, v: string[]): void {
   if (Array.isArray(c.releases_not_shown)) {
     c.releases_not_shown = (c.releases_not_shown as string[]).map((line) => {
       const ver = VERSION_PREFIX.exec(line)?.[1];
-      if (ver && /: no entries$/.test(line) && new RegExp(`^\\s*(?:#{1,6}|\\[)\\s*v?${escapeVersion(ver)}\\b`, "m").test(rawText)) {
+      if (ver && /: no entries$/.test(line) && new RegExp(`^[^\\S\\n\\r\\u2028\\u2029]*(?:#{1,6}|\\[)\\s*v?${escapeVersion(ver)}\\b`, "m").test(rawText)) {
         v.push(`${where}: releases_not_shown says "${line}", but raw_documents holds a section for ${ver}`);
         return `${ver}: no entries read; its text is in raw_documents`;
       }
@@ -301,11 +323,11 @@ function checkOmitted(where: string, c: Json | undefined, v: string[]): void {
     flagged += s.omitted_flagged ?? 0;
   }
   for (const line of (c.releases_not_shown ?? []) as string[]) {
-    plain += Number(/(\d+) plain/.exec(line)?.[1] ?? 0);
-    flagged += Number(/(\d+) flagged/.exec(line)?.[1] ?? 0);
+    plain += Number(/(?<!\d)(\d+) plain/.exec(line)?.[1] ?? 0);
+    flagged += Number(/(?<!\d)(\d+) flagged/.exec(line)?.[1] ?? 0);
   }
   let t = c.truncated as string;
-  const p = /(\d+) plain changes? (?:was |were )?(?:left out)?/.exec(t);
+  const p = /(?<!\d)(\d+) plain changes? (?:was |were )?(?:left out)?/.exec(t);
   if (p && Number(p[1]) !== plain) {
     v.push(`${where}: truncated says ${p[1]} plain changes were left out, the releases' omitted_changes add up to ${plain}`);
     t = t.replace(p[0], p[0].replace(p[1], String(plain)));
@@ -314,7 +336,7 @@ function checkOmitted(where: string, c: Json | undefined, v: string[]): void {
     v.push(`${where}: truncated says every breaking, security and deprecation entry is shown, but ${flagged} are left out`);
     t = t.replace("every breaking, security and deprecation entry is shown", `${flagged} breaking, security or deprecation entries were left out`);
   }
-  const f = /(\d+) breaking, security or deprecation entr(?:y|ies)/.exec(t);
+  const f = /(?<!\d)(\d+) breaking, security or deprecation entr(?:y|ies)/.exec(t);
   if (f && Number(f[1]) !== flagged) {
     v.push(`${where}: truncated says ${f[1]} flagged entries were left out, the releases' omitted_flagged add up to ${flagged}`);
     t = t.replace(f[0], f[0].replace(f[1], String(flagged)));

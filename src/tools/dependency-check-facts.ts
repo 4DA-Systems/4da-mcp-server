@@ -30,7 +30,7 @@ const ids = (list: string[]) => `${list.slice(0, 3).join(", ")}${list.length > 3
 
 /** The registry withdrew `to` (unpublished, yanked, retracted): avoid. */
 export function noteRegistryFacts(r: Asked, to: string, release: ReleaseRecord | undefined): void {
-  if (release?.withdrawn) noteCallFinding(key(r), "avoid", `${r.package} ${to} was ${release.withdrawn} from the registry`);
+  if (release?.withdrawn) noteCallFinding(key(r), "avoid", `${r.package} ${to} was ${release.withdrawn} from the registry`, to);
 }
 
 /** Advisories of the package's list (OSV.dev /v1/query) that affect `to`: avoid (an unread grade counts as high). */
@@ -38,11 +38,11 @@ export function noteListFacts(r: Asked, to: string, list: readonly AdvisoryRange
   if (!list) return;
   const hits = list.filter((a) => !a.maintenance && advisoryKnownToAffect(a, to, r.ecosystem));
   const malware = hits.filter((a) => a.malware).map((a) => a.id);
-  if (malware.length > 0) noteCallFinding(key(r), "avoid", `MALWARE: ${r.package} ${to} is a malicious release (${ids(malware)})`);
+  if (malware.length > 0) noteCallFinding(key(r), "avoid", `MALWARE: ${r.package} ${to} is a malicious release (${ids(malware)})`, to);
   const other = hits.filter((a) => !a.malware).map((a) => a.id);
   // An advisory whose grade was not read counts as high, as everywhere else (AdvisoryRef.unread): missing
   // data never turns a healthy avoid into review (round 8).
-  if (other.length > 0) noteCallFinding(key(r), "avoid", `${ids(other)} ${other.length === 1 ? "affects" : "affect"} ${r.package} ${to} (OSV.dev's advisory list; severity not yet read, so it counts as high)`);
+  if (other.length > 0) noteCallFinding(key(r), "avoid", `${ids(other)} ${other.length === 1 ? "affects" : "affect"} ${r.package} ${to} (OSV.dev's advisory list; severity not yet read, so it counts as high)`, to);
 }
 
 /** The batch query's answer for `to`: malware, high or critical is avoid; anything else at least review. */
@@ -51,10 +51,10 @@ export function noteScanFacts(r: Asked, to: string, entries: readonly Vulnerabil
   if (real.length === 0) return;
   const malware = real.filter((e) => e.malware).map((e) => e.vulnId);
   if (malware.length > 0) {
-    noteCallFinding(key(r), "avoid", `MALWARE: ${r.package} ${to} is a malicious release (${ids([...new Set(malware)])})`);
+    noteCallFinding(key(r), "avoid", `MALWARE: ${r.package} ${to} is a malicious release (${ids([...new Set(malware)])})`, to);
     return;
   }
   const severe = real.filter((e) => e.severity === "high" || e.severity === "critical").map((e) => e.vulnId);
   const all = [...new Set(real.map((e) => e.vulnId))];
-  noteCallFinding(key(r), severe.length > 0 ? "avoid" : "review", `${ids(all)} ${all.length === 1 ? "affects" : "affect"} ${r.package} ${to} (OSV.dev)`);
+  noteCallFinding(key(r), severe.length > 0 ? "avoid" : "review", `${ids(all)} ${all.length === 1 ? "affects" : "affect"} ${r.package} ${to} (OSV.dev)`, to);
 }

@@ -7,8 +7,8 @@
  */
 
 import type { AdvisoryFacts, CheckItem } from "./dependency-check-signals.js";
-import { checkRange, compareIn, isPrereleaseIn, lineOf, ownSafeInRange } from "./dependency-check-versions.js";
-import { dateGoPicks, namedPicks, noteUndatedPicks } from "./dependency-check-godates.js";
+import { checkRangeFacts, compareIn, holdDatesWanted, isPrereleaseIn, lineOf, ownSafeInRange, standInCandidates, type HoldFacts } from "./dependency-check-versions.js";
+import { dateGoPicks, dateGoReleases, namedPicks, noteUndatedPicks } from "./dependency-check-godates.js";
 import { adviseNoSafeRelease, judgedRangeCandidates as rangeCandidates, minimumsCaveat, offerRequirementCleanOutside } from "./dependency-check-held.js";
 import { lacksProjectPython, pythonRangeFilter } from "./dependency-check-python.js";
 import { installedNotJudged, lookupKey, yieldToEventLoop, type Resolved } from "./dependency-check-items.js";
@@ -47,10 +47,32 @@ export async function findAffectedExact(ctx: PassContext, lookups: Lookups, item
   return affectedExact;
 }
 
+/**
+ * crates.io: an exact `to` is read from the pages that hold its version (crates-versions.ts stops
+ * paging there), so the release list is not every published release. Inside the hold the ruling
+ * reads every one (dependency-check-hold.ts L2), so the whole list is read for it, and the answer is
+ * the one a constraint over the same release gets, whatever another item of the call or an earlier
+ * call read (review 6, R6-3: "=1.0.150" was let through where "1" waited). A list still read in part
+ * (more pages than the reader reads) leaves the ruling not shown.
+ */
+async function readWholeListsForYoung(ctx: PassContext, lookups: Lookups, items: Resolved[]): Promise<void> {
+  const wanted = new Map<string, Resolved>();
+  for (const item of items) {
+    const lookup = lookups.indexes.get(lookupKey(item));
+    if (item.ecosystem !== "crates.io" || lookup?.status !== "ok" || lookup.data.partial !== true) continue;
+    if (pickAges(lookup.data, ctx.now).young(item.to)) wanted.set(lookupKey(item), item);
+  }
+  for (const [key, item] of wanted) {
+    const whole = await ctx.sources["crates.io"].getReleases(item.package, []);
+    if (whole.status === "ok" && whole.data.releases[item.to]) lookups.indexes.set(key, whole);
+  }
+}
+
 /** The range check over each affected exact target's own line, what its candidates bring with them judged first. */
 export async function checkSameLines(ctx: PassContext, lookups: Lookups, affectedExact: Resolved[], batchRead: (item: CheckItem) => boolean): Promise<void> {
   const { now, pythons, supportsPython, judgeOf, judgeAll } = ctx;
   const { indexes, advisoryLists } = lookups;
+  await readWholeListsForYoung(ctx, lookups, affectedExact);
   const lines = affectedExact.flatMap((item) => {
     if (!batchRead(item)) return [];
     const lookup = indexes.get(lookupKey(item))!;
@@ -63,17 +85,26 @@ export async function checkSameLines(ctx: PassContext, lookups: Lookups, affecte
       .filter((l) => judgeOf(l.item.ecosystem) !== null)
       .map((l) => {
         const ages = pickAges(l.index, now);
-        return {
-          ecosystem: l.item.ecosystem,
-          pkg: l.item.package,
-          versions: rangeCandidates(
-            l.item.ecosystem,
-            ownSafeInRange({ ecosystem: l.item.ecosystem, index: l.index, range: l.line, advisories: l.advisories, allowPrerelease: isPrereleaseIn(l.item.ecosystem, l.item.to) }).filter(supportsPython(l.item, l.index)),
-            (v) => !l.item.from || compareIn(l.item.ecosystem, v, l.item.from) > 0,
-            installedNotJudged(l.item),
-            (v) => !ages.young(v) && !ages.unread(v),
-          ),
-        };
+        const python = pythonRangeFilter(pythons.of(l.item), l.item.ecosystem, l.index);
+        // A young `to`, with or without `from`: the releases that may stand in for it (on its line, on
+        // other lines below it, elsewhere when its line has no settled release) are examined too, so
+        // the hold's ruling can tell one that holds an affected dependency `to` does not from one that
+        // stands in (dependency-check-hold.ts). Go reads no requirement for this (its filter is null).
+        const standIns =
+          l.item.ecosystem === "Go"
+            ? []
+            : standInCandidates(
+                { ecosystem: l.item.ecosystem, index: l.index, advisories: l.advisories, judged: l.item.to, from: l.item.from, young: ages.young, ageUnread: ages.unread, ...(python ? { python } : {}) },
+                l.item.ecosystem === "PyPI" ? installedNotJudged(l.item) : null,
+              );
+        const inLine = rangeCandidates(
+          l.item.ecosystem,
+          ownSafeInRange({ ecosystem: l.item.ecosystem, index: l.index, range: l.line, advisories: l.advisories, allowPrerelease: isPrereleaseIn(l.item.ecosystem, l.item.to) }).filter(supportsPython(l.item, l.index)),
+          (v) => !l.item.from || compareIn(l.item.ecosystem, v, l.item.from) > 0,
+          installedNotJudged(l.item),
+          (v) => !ages.young(v) && !ages.holdUnread(v),
+        );
+        return { ecosystem: l.item.ecosystem, pkg: l.item.package, versions: [...new Set([...inLine, ...standIns])] };
       }),
   );
   for (const { item, index, advisories, line } of lines) {
@@ -81,31 +112,44 @@ export async function checkSameLines(ctx: PassContext, lookups: Lookups, affecte
     const filter = judgeOf(item.ecosystem)?.rangeFilter(item.package) ?? undefined;
     const python = pythonRangeFilter(pythons.of(item), item.ecosystem, index);
     // The safe releases on the line of a stable `to` are stable ones; of a prerelease `to`, prereleases too.
+    // What the last check found about the release-age hold (the hold's ruling reads it).
+    let facts: HoldFacts | null = null;
     const check = () => {
       // Read at each check: Go dates arrive between them (dateGoPicks).
       const ages = pickAges(index, now);
-      return checkRange({
+      const checked = checkRangeFacts({
         ecosystem: item.ecosystem,
         index,
         range: line,
         basis: "same_line",
         advisories,
         from: item.from,
+        judged: item.to,
         allowPrerelease: isPrereleaseIn(item.ecosystem, item.to),
         ...(filter ? { held: filter } : {}),
         ...(python ? { python } : {}),
         young: ages.young,
         ageUnread: ages.unread,
+        holdUnread: ages.holdUnread,
       });
+      facts = checked.holdFacts;
+      return checked.rangeCheck;
     };
     if (item.ecosystem !== "Go") {
       item.rangeCheck = check();
+      item.holdFacts = facts;
       continue;
     }
-    // Go (a1201, B1): the releases the line names are dated first, so each obeys the release-age hold.
+    // Go: the releases that may take a young `to`'s place are dated first (the proxy's list has no
+    // dates, and an undated release is never settled), then (a1201, B1) the releases the line names.
+    const ages = pickAges(index, now);
+    await dateGoReleases(ctx.sources.Go, item.package, index, () =>
+      holdDatesWanted({ ecosystem: "Go", index, advisories, judged: item.to, from: item.from, young: ages.young, ageUnread: ages.unread }),
+    );
     const { result, undated } = await dateGoPicks(ctx.sources.Go, item.package, index, () => ({ rangeCheck: check() }));
     noteUndatedPicks(result.rangeCheck, undated);
     item.rangeCheck = result.rangeCheck;
+    item.holdFacts = facts;
   }
 }
 

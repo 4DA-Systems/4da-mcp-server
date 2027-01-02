@@ -55,12 +55,22 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { IgnoreRules } from "./gitignore.js";
+import { holdsFile } from "./live/file-names.js";
+import { ABSENT, fileSignature, ofFolder, type FileSignature } from "./live/file-signature.js";
+import { withReadsNoted } from "./live/reads-seen.js";
+import { refusedLinkOnPath, type RefusedLink } from "./path-links.js";
 import { tomlSyntaxProblem } from "./live/lockfile-parsers.js";
-import { goWorkFor, isRequirementsFileName } from "./live/lockfile-parsers-pygo.js";
-import { readTextFile } from "./live/text-file.js";
+import { goWorkRootFor, isRequirementsFileName } from "./live/lockfile-parsers-pygo.js";
+import { cargoMembersByLines, isCargoToml, keepMemberPass, oneMemberPass } from "./live/cargo-members.js";
+import { hasMergeConflict, readRuleFile, readTextFile } from "./live/text-file.js";
+import { maxLockfileBytes } from "./live/bounded-read.js";
+import { unreadPart } from "./live/unread-file.js";
+import { tomlDependencyEntries, tomlPaths } from "./live/registry-spellings.js";
 import { parsePyprojectDependencies, tomlTable } from "./project-manifests.js";
 import { scanCurrentProject, type ProjectScanResult } from "./project-scanner.js";
 import { startWalkBudget, walkBudgetNote } from "./walk-budget.js";
+import { projectExists, projectReaddirSync, projectRealpathNative, projectStatSync } from "./project-fs.js";
+import { withoutEnd } from "./text-runs.js";
 
 const LOCK_MARKERS = [
   "package-lock.json",
@@ -155,7 +165,7 @@ const FIXTURE_DIRS = new Set([
 /** Whether a path is a directory (following links), false when it cannot be stat'ed. */
 function isDirectoryPath(p: string): boolean {
   try {
-    return fs.statSync(p).isDirectory();
+    return projectStatSync(p).isDirectory();
   } catch {
     return false;
   }
@@ -167,7 +177,7 @@ const MAX_SETUP_BYTES = 256 * 1024;
 /** Whether a setup.py or setup.cfg declares runtime dependencies of its own (`install_requires`). */
 function declaresInstallRequires(file: string): boolean {
   try {
-    const stat = fs.statSync(file);
+    const stat = projectStatSync(file);
     return stat.isFile() && stat.size <= MAX_SETUP_BYTES && /\binstall_requires\b/.test(readTextFile(file));
   } catch {
     return false;
@@ -235,13 +245,61 @@ const MAX_LISTED_SKIPS = 50;
 /**
  * Registry configuration files whose directory is recorded (`discovery.registryConfigDirs`). A Pipfile
  * too: one with a private `[[source]]` and no lockfile is no resolution group, and its packages are
- * private wherever they are named (R8, B4).
+ * private wherever they are named (R8, B4). So are Yarn 1's `.yarnrc` and the `.cargo` folder, which cargo looks for in
+ * the folder of a manifest and in every folder above it: beside a manifest with no lockfile neither was read, and the
+ * names of that manifest were looked up (review C2 of 2026-12-27, F3; in 6.7.2 too).
  */
-const REGISTRY_CONFIG_FILES = new Set([".npmrc", ".yarnrc.yml", "bunfig.toml", "Pipfile", "pnpm-workspace.yaml"]);
-/** At most this many such directories are read for private scopes. */
-const MAX_REGISTRY_CONFIG_DIRS = 500;
-/** Manifests listed in `discovery.unlockedManifests`; the count covers the rest. */
+const REGISTRY_CONFIG_FILES = new Set([".npmrc", ".yarnrc", ".yarnrc.yml", "bunfig.toml", "Pipfile", "pnpm-workspace.yaml", ".cargo"]);
+/**
+ * The dotenv files Bun loads before `bun install` (live/dotenv-registry.ts BUN_DOTENV_FILES, which a test holds this
+ * equal to): beside a package.json one of them is a registry configuration file too. A folder that held only those two
+ * was no folder the rules read, and a registry set there let the project's names be looked up (reported by the second
+ * fix of the readers, 2026-12-27; in 6.7.2 too).
+ */
+export const BUN_DOTENV_NAMES: ReadonlySet<string> = new Set([".env", ".env.local", ".env.production", ".env.production.local"]);
+/** Whether a folder with these entries holds a registry configuration file, as the file system finds one (live/file-names.ts). */
+export function holdsRegistrySettings(names: readonly string[], platform: NodeJS.Platform = process.platform): boolean {
+  return holdsFile(names, REGISTRY_CONFIG_FILES, platform) || (names.includes("package.json") && holdsFile(names, BUN_DOTENV_NAMES, platform));
+}
+/**
+ * At most this many such directories are read for private scopes: the private-package rules' bound (MAX_RULE_DIRS).
+ * Past it `registryConfigDirsTruncated` is set and the live layer withholds every name (one could be private by a
+ * folder not read). It was 500, past which the rest went unread, silently.
+ */
+export const MAX_REGISTRY_CONFIG_DIRS = 4096;
+/** The bound in force (MAX_REGISTRY_CONFIG_DIRS; a test lowers it to reach past it with a few folders). */
+export const SETTINGS_FOLDERS = { bound: MAX_REGISTRY_CONFIG_DIRS };
+/**
+ * A file that makes its folder a project directory (`discovery.projectDirs`): a manifest of any ecosystem this server
+ * reads, or a lockfile (lockfilesIn). A settings file added later to such a folder is read once the folder changes.
+ */
+const PROJECT_MANIFESTS = new Set(["package.json", "pyproject.toml", "Pipfile", "setup.py", "setup.cfg", "Cargo.toml", "go.mod", "go.work"]);
+const isProjectManifest = (name: string) => PROJECT_MANIFESTS.has(name) || /^requirements[\w.-]*\.(txt|in)$/i.test(name);
+/** At most this many project directories are listed (past it the live layer's watch bound has closed its rules). */
+export const MAX_PROJECT_DIRS = 4096;
+/**
+ * Manifests listed in `discovery.unlockedManifests`, of each of two kinds: a Cargo.toml or package.json, which is read
+ * for the private sources it names (unlockedManifestSources), and any other. The count covers the rest. With one count
+ * for both, 25 pyproject.toml left a Cargo.toml after them unread, and a crate it takes from a private registry was
+ * sent when asked about (conformance check of 2026-12-27).
+ */
 const MAX_LISTED_UNLOCKED = 25;
+/**
+ * How many Cargo.toml and package.json manifests with no lockfile are read for the private sources they name
+ * (`discovery.unlockedForSources`): more than an answer lists. With the 25 that are listed as the ones that were
+ * read, a repository of 30 crates that keep no lockfile (a library does not commit one) left the 26th unread, and a
+ * crate it takes from a private registry was looked up when asked about (the second review's end-to-end layouts 9 and
+ * 13, 2026-12-27; in 6.7.2 none was read). Reading one is a file read and a parse; the bound is for the repository
+ * that holds thousands.
+ *
+ * One that declares no dependency is among them, whatever an answer lists: it may name its dependencies in a table that
+ * is not counted (`peerDependencies`, which npm installs), the settings of its folder are asked through it, and one that
+ * declares nothing yet is where an agent adds the first dependency while the server runs (reviews C1 F2 and C2 F3 of
+ * 2026-12-27; in 6.7.2 too). Those take the places the others leave: thousands of `{ "type": "module" }` in a
+ * repository's examples push no manifest with a dependency past the bound. So does the pyproject.toml of a project that a
+ * uv.lock above holds, which is read for its sources alone.
+ */
+export const UNLOCKED_READ = { bound: 512 };
 
 export interface ProjectTreeEntry {
   dir: string;
@@ -299,11 +357,15 @@ export interface TreeDiscovery {
   /**
    * Manifests that declare dependencies, in a directory with no lockfile,
    * which no lockfile above holds as a workspace member (the first
-   * MAX_LISTED_UNLOCKED), relative to the root. Nothing resolved them, so
+   * MAX_LISTED_UNLOCKED of each kind), relative to the root. Nothing resolved them, so
    * nothing of theirs was checked.
    */
   /** `unreadable`: the manifest could not be parsed, so what it declares is unknown. */
   unlockedManifests?: Array<{ path: string; ecosystem: string; dependencies: number; unreadable?: string }>;
+  /** Every Cargo.toml and package.json with no lockfile and in no group, one that declares nothing too, read for the private sources it names: UNLOCKED_READ.bound of them, those that declare a dependency first (`unlockedManifests` lists fewer). */
+  unlockedForSources?: Array<{ path: string; ecosystem: string; unread?: true; named?: true }>;
+  /** Of `unlockedManifests`, each pyproject.toml whose folder or project a Python lockfile above holds all the same: damaged, or under another name than the lockfile's. */
+  lockedMembers?: string[];
   /** Every such manifest found (`unlockedManifests` may list fewer). */
   unlockedManifestsCount?: number;
   /** Lockfiles that were scanned although .gitignore lists them, relative to the root. */
@@ -314,6 +376,29 @@ export interface TreeDiscovery {
    * or not (live/private-packages.ts; blind audit round 4).
    */
   registryConfigDirs?: string[];
+  /** Set when more folders hold such a settings file than are listed (SETTINGS_FOLDERS.bound): the rest go unread. */
+  registryConfigDirsTruncated?: boolean;
+  /** Those of registryConfigDirs that hold no settings file but a dotenv file Bun loads: the live layer watches them as project folders, not every one on every call. */
+  dotenvOnlyDirs?: string[];
+  /**
+   * Every directory below the root holding a manifest or a lockfile (a group's directory, a workspace member's, an
+   * unlocked manifest's), with a settings file or not, absolute: the places the live layer watches for a settings file
+   * or a project added later (LiveIntelligence's watch set; review 17, F1). The first MAX_PROJECT_DIRS.
+   */
+  projectDirs?: string[];
+  /**
+   * The signature (file-signature.ts) of each of those folders, of the folders holding a settings file, of their parents
+   * and of the root, taken just before the walk listed it: a file created in one after it was listed changes it, so the
+   * live layer sees it on its next call, also in a folder this walk found first.
+   */
+  dirSignatures?: Record<string, string>;
+  /**
+   * Every file the walk read, with its signature from before (`signFolders`): what the walk found, and what it passed over, was
+   * decided by them. One that made no group is in no other list. A pyproject.toml that was empty for a moment, a Cargo.lock that
+   * was, a `.gitignore` that named a folder for a while: changed in place, which no folder's signature shows, each was read by
+   * nobody afterwards, and a private git dependency was sent, or a project no longer scanned (2026-12-31, X1, Y1, Y3).
+   */
+  readFiles?: Record<string, FileSignature>;
   /** Set when the walk was started in a folder with no manifest and read the nearest project above it (nearestProjectAbove). */
   projectAbove?: { root: string; startedIn: string };
   /** Set when the walk was asked for a workspace member and read the workspace root instead (findWorkspaceRoot). */
@@ -344,15 +429,16 @@ export { isRequirementsFileName };
 export function lockfilesIn(dir: string, listing?: string[]): string[] {
   let names: string[];
   try {
-    names = listing ?? fs.readdirSync(dir);
+    names = listing ?? projectReaddirSync(dir);
   } catch {
     return [];
   }
   const found = names.filter((n) => LOCK_MARKERS.includes(n) || isRequirementsFileName(n));
   // pip-compile-multi and similar keep the pins in a requirements/ folder (superset: requirements/base.txt).
-  if (names.includes("requirements")) {
+  // A `requirements` link whose target is a network path or a device is not listed (audit 2026-12-22, S6).
+  if (names.includes("requirements") && !refusedLinkOnPath(path.join(dir, "requirements"), { below: dir })) {
     try {
-      for (const n of fs.readdirSync(path.join(dir, "requirements"))) if (/\.txt$/i.test(n) && !/^syntax_test_/i.test(n)) found.push(`requirements/${n}`);
+      for (const n of projectReaddirSync(path.join(dir, "requirements"))) if (/\.txt$/i.test(n) && !/^syntax_test_/i.test(n)) found.push(`requirements/${n}`);
     } catch {
       // a file named "requirements"
     }
@@ -392,7 +478,7 @@ function segmentMatches(pattern: string, text: string): boolean {
 
 /** A workspace glob (`packages/*`, `apps/**`, `tools/cli`) against a `/`-separated relative path: `**` spans directories. */
 export function workspaceGlobMatches(pattern: string, relPath: string): boolean {
-  const want = pattern.replace(/^\.\//, "").replace(/\/+$/, "").split("/").filter(Boolean);
+  const want = withoutEnd(pattern.replace(/^\.\//, ""), "/").split("/").filter(Boolean);
   const have = relPath.split("/").filter(Boolean);
   // reachable[j]: the pattern so far can end at have[0..j).
   let reachable = new Array<boolean>(have.length + 1).fill(false);
@@ -427,13 +513,15 @@ export function workspaceGlobMatches(pattern: string, relPath: string): boolean 
 class LockCover {
   private js: { include: string[]; exclude: string[]; locked: Set<string> } | null = null;
   private cargo: Set<string> | null = null;
-  private python: Set<string> | null = null;
+  private python: { names: Set<string>; folders: Set<string> } | null = null;
 
   constructor(
     private readonly dir: string,
     /** Relative to the walk's root ("" for the root itself). */
     readonly rel: string,
     private readonly locks: string[],
+    /** Asked for a start folder (findWorkspaceRoot): whether this process knew it to be a member. Null for a folder of the walk. */
+    private readonly known: boolean | null = null,
   ) {}
 
   private has(ecosystem: string): boolean {
@@ -444,7 +532,10 @@ class LockCover {
     try {
       return readTextFile(path.join(this.dir, name));
     } catch {
-      return "";
+      // A lockfile with a conflict mark left in it, or NULs, is still the one of the workspace: taken for one that does not hold
+      // the member, the server started there read the member alone, and sent a name only the lockfile shows to be private
+      // (review of 2027-01-01, L: Cargo, uv, Poetry, PDM). The root is read instead, which says the lockfile was not read.
+      return this.known === null ? "" : shownText(path.join(this.dir, name), this.known);
     }
   }
 
@@ -464,7 +555,7 @@ class LockCover {
       for (const line of this.read("pnpm-workspace.yaml").split(/\r?\n/)) {
         if (/^\S/.test(line)) inPackages = /^packages:\s*$/.test(line);
         else if (inPackages) {
-          const item = /^\s*-\s*(?:'([^']*)'|"([^"]*)"|(\S.*?))\s*$/.exec(line);
+          const item = /^\s*-\s*(?:'([^']*)'|"([^"]*)"|(\S.*))$/.exec(line.trimEnd());
           const value = item ? (item[1] ?? item[2] ?? item[3]) : null;
           if (value) patterns.push(value);
         }
@@ -489,7 +580,7 @@ class LockCover {
       if (!this.locks.includes(name)) continue;
       try {
         const packages = (JSON.parse(this.read(name) || "{}") as { packages?: Record<string, unknown> }).packages ?? {};
-        for (const key of Object.keys(packages)) if (key && !key.includes("node_modules")) dirs.add(key.replace(/\/+$/, ""));
+        for (const key of Object.keys(packages)) if (key && !key.includes("node_modules")) dirs.add(withoutEnd(key, "/"));
       } catch {
         // unreadable: resolveNpm reports it
       }
@@ -501,11 +592,29 @@ class LockCover {
         else if (inImporters) {
           const key = /^ {2}(?:'([^']+)'|"([^"]+)"|([^\s:'"][^:]*)):\s*$/.exec(line);
           const dir = key ? (key[1] ?? key[2] ?? key[3]) : null;
-          if (dir && dir !== ".") dirs.add(dir.replace(/^\.\//, "").replace(/\/+$/, ""));
+          if (dir && dir !== ".") dirs.add(withoutEnd(dir.replace(/^\.\//, ""), "/"));
         }
       }
     }
     return dirs;
+  }
+
+  private crates: boolean | null = null;
+
+  /**
+   * Whether the Cargo.toml beside the lockfile can say which crates are its members. Their manifests are read through it and
+   * nobody else reads them: of one that is not TOML, or could not be read, a private crate just added in a member that is
+   * whole was sent (review of 2027-01-01, J1). (With no Cargo.toml there, nothing changes.)
+   */
+  readsItsCrates(): boolean {
+    if (this.crates === null) {
+      try {
+        this.crates = isCargoToml(readTextFile(path.join(this.dir, "Cargo.toml")));
+      } catch (error) {
+        this.crates = (error as { code?: unknown }).code === "ENOENT";
+      }
+    }
+    return this.crates;
   }
 
   /** Cargo: the lockfile holds the crate as a local package (a workspace member or path dependency has no `source`). */
@@ -522,20 +631,47 @@ class LockCover {
     return this.cargo.has(name);
   }
 
-  /** Python: one of the directory's lockfiles holds the project by name (a uv or Poetry workspace member, a path dependency). */
-  coversPythonProject(name: string): boolean {
+  /**
+   * Cargo: the workspace in the directory takes `memberRel` for a member, or its root manifest takes it by its path. A Cargo.lock names no
+   * folder, so of a crate whose own `name` line is damaged or half typed it does not say that it is a member, and a server started in that
+   * crate read it alone and sent a name the lockfile takes from git (2027-01-01).
+   */
+  listsCrateFolder(memberRel: string): boolean {
+    if (!this.has("rust")) return false;
+    const root = this.read("Cargo.toml");
+    if (cargoMembersByLines(root, "exclude").some((p) => `${memberRel}/`.startsWith(`${path.posix.normalize(p).replace(/\/$/, "")}/`))) return false;
+    if (cargoMembersByLines(root).some((p) => workspaceGlobMatches(p, memberRel))) return true;
+    const lines = root.split("\n").filter((line) => !line.trimStart().startsWith("#"));
+    return lines.flatMap((line) => line.split(/\bpath = "/).slice(1)).some((rest) => path.posix.normalize(rest.slice(0, Math.max(0, rest.indexOf('"')))).replace(/\/$/, "") === memberRel);
+  }
+
+  /**
+   * Python: one of the directory's lockfiles holds the project, by its name or as the folder `memberRel` (a uv or Poetry workspace member, a path
+   * dependency). The folder, because the name is not always there to read: by the name alone a member whose own `name` line was damaged, or
+   * half typed, was a project of its own, and the scan sent the plain name the lockfile takes from git (2027-01-01).
+   */
+  coversPythonProject(name: string | null, memberRel: string | null): boolean {
     if (!this.has("python")) return false;
     if (!this.python) {
-      this.python = new Set();
+      this.python = { names: new Set(), folders: new Set() };
       for (const lock of ["uv.lock", "poetry.lock", "pdm.lock"]) {
         if (!this.locks.includes(lock)) continue;
-        for (const block of this.read(lock).split(/^\[\[package\]\]\s*$/m).slice(1)) {
+        // (By what a damaged one shows, wherever it is asked: of a member let go for the length of a conflict the index stayed in force.)
+        for (const block of (this.read(lock) || (this.known === null ? shownText(path.join(this.dir, lock), true) : "")).split(/^\[\[package\]\]\s*$/m).slice(1)) {
           const project = /^name\s*=\s*"([^"]*)"/m.exec(block.split(/^\[/m)[0])?.[1];
-          if (project) this.python.add(project.trim().toLowerCase().replace(/[-_.]+/g, "-"));
+          if (project) this.python.names.add(project.trim().toLowerCase().replace(/[-_.]+/g, "-"));
+          // uv: `source = { editable = "a/b" }`; PDM: `path = "./a/b"`; Poetry: `url = "a/b"` in [package.source].
+          const folder = /^(?:source = \{ (?:editable|virtual|directory) = "([^"]*)"|(?:path|url) = "([^"]*)")/m.exec(block);
+          if (folder) this.python.folders.add(path.posix.normalize(folder[1] ?? folder[2]).replace(/\/$/, ""));
         }
       }
     }
-    return this.python.has(name.trim().toLowerCase().replace(/[-_.]+/g, "-"));
+    return (memberRel !== null && this.python.folders.has(memberRel)) || (name !== null && this.python.names.has(name.trim().toLowerCase().replace(/[-_.]+/g, "-")));
+  }
+
+  /** coversPythonProject, where a uv.lock is among the directory's lockfiles. */
+  coversUvProject(name: string): boolean {
+    return this.locks.includes("uv.lock") && this.coversPythonProject(name, null);
   }
 }
 
@@ -551,30 +687,58 @@ function below(base: string, rel: string): string {
  * that only sets `"type": "module"`) and a workspace member of a lockfile
  * above (`covers`) are not listed.
  */
-function unlockedManifestsIn(dir: string, rel: string, names: string[], covers: LockCover[]): Array<{ name: string; ecosystem: string; dependencies: number; unreadable?: string }> {
-  const out: Array<{ name: string; ecosystem: string; dependencies: number; unreadable?: string }> = [];
-  const read = (name: string) => {
+/**
+ * Whether `content` may write `word` as a key: it holds the word, or a backslash, with which a quoted key can spell it.
+ * The two readers below each parse the whole file, and both ran for every manifest that declares nothing: 40 such
+ * `Cargo.toml` files of 3.9 MB took the walk 10.4 s, its whole budget, where 6.7.2 took 4 to 7 s (review E1 of the
+ * round-3 fixes, E4). A manifest that cannot hold what a reader looks for is not parsed for it.
+ */
+const mayWrite = (content: string, word: RegExp): boolean => word.test(content) || content.includes("\\");
+
+/** Whether a Cargo.toml has a `workspace` table with anything in it, in any form TOML writes one. */
+const declaresCargoWorkspace = (content: string): boolean => {
+  if (!mayWrite(content, /workspace/)) return false;
+  const { paths, unread } = tomlPaths(content);
+  return unread === null && paths.some((p) => p.path[0] === "workspace" && p.path.length > 1);
+};
+
+/** A manifest no lockfile pins. `bare`: it declares no dependency that is counted, or it is the pyproject.toml of a project a uv.lock above holds, so it is read for its sources and never listed. */
+type UnlockedManifest = { name: string; ecosystem: string; dependencies: number; unreadable?: string; bare?: true; named?: true; held?: true };
+
+/** Whether nothing that is a file stands at the path whose reading threw `error` (a folder of that name): no tool takes anything from it. */
+const noFileThere = (error: unknown): boolean => unreadPart(error).kind === "nothing";
+
+function unlockedManifestsIn(dir: string, rel: string, names: string[], covers: LockCover[]): UnlockedManifest[] {
+  const out: UnlockedManifest[] = [];
+  /** A manifest that is there and is not read (past the size bound, or a link that is not followed): what it declares is not known. */
+  const unread = (name: string, ecosystem: string, error: unknown) => {
+    out.push({ name, ecosystem, dependencies: 0, unreadable: `it could not be read: ${error instanceof Error ? error.message.slice(0, 200) : "an error"}` });
+  };
+  const read = (name: string, ecosystem?: string) => {
     try {
       return readTextFile(path.join(dir, name));
-    } catch {
+    } catch (error) {
+      if (ecosystem !== undefined && (error as { code?: unknown }).code !== "ENOENT" && !(ecosystem === "PyPI" && noFileThere(error))) unread(name, ecosystem, error);
       return null;
     }
   };
   if (names.includes("package.json")) {
+    const text = read("package.json", "npm");
     try {
-      const pkg = JSON.parse(read("package.json") ?? "{}") as Record<string, unknown>;
+      const pkg = JSON.parse(text ?? "{}") as Record<string, unknown>;
       const count = ["dependencies", "devDependencies", "optionalDependencies"].reduce(
         (n, field) => n + (pkg[field] && typeof pkg[field] === "object" ? Object.keys(pkg[field] as object).length : 0),
         0,
       );
-      if (count > 0 && !covers.some((c) => c.coversPackageJson(below(c.rel, rel)))) out.push({ name: "package.json", ecosystem: "npm", dependencies: count });
+      if (text !== null && !covers.some((c) => c.coversPackageJson(below(c.rel, rel)))) out.push({ name: "package.json", ecosystem: "npm", dependencies: count, ...(count === 0 ? { bare: true as const } : {}) });
     } catch {
       // Not JSON: what it declares is unknown, which is not "nothing" (review 2026-11-24): listed, unread.
       if (!covers.some((c) => c.coversPackageJson(below(c.rel, rel)))) out.push({ name: "package.json", ecosystem: "npm", dependencies: 0, unreadable: "it is not valid JSON" });
     }
   }
   if (names.includes("Cargo.toml")) {
-    const content = read("Cargo.toml") ?? "";
+    const text = read("Cargo.toml", "crates.io");
+    const content = text ?? "";
     const broken = tomlSyntaxProblem(content);
     if (broken) out.push({ name: "Cargo.toml", ecosystem: "crates.io", dependencies: 0, unreadable: `it is not valid TOML: ${broken}` });
     let table = "";
@@ -586,20 +750,45 @@ function unlockedManifestsIn(dir: string, rel: string, names: string[], covers: 
       else if (/(?:^|\.)(?:dev-|build-)?dependencies$/.test(table) && /^\s*[A-Za-z_][\w-]*\s*[=.]/.test(line)) count++;
       else if (table === "package") crate ??= /^\s*name\s*=\s*"([^"]*)"/.exec(line)?.[1] ?? null;
     }
-    if (!broken && count > 0 && !(crate && covers.some((c) => c.coversCrate(crate as string)))) out.push({ name: "Cargo.toml", ecosystem: "crates.io", dependencies: count });
+    // Dependencies in a spelling the lines above do not count (`[dependencies.<name>]`, `[dev_dependencies]`): F15.
+    // (That reader folds the case of a table's name, so the word is looked for in any case.)
+    if (!broken && count === 0 && mayWrite(content, /dependencies/i)) count = tomlDependencyEntries(content, "cargo");
+    const covered = crate !== null && covers.some((c) => c.coversCrate(crate as string));
+    if (!broken && count > 0 && !covered) out.push({ name: "Cargo.toml", ecosystem: "crates.io", dependencies: count });
+    // In the lockfile, and its root says nothing of it: read for its sources, and not said to have no lockfile.
+    else if (!broken && count > 0 && !covers.some((c) => c.coversCrate(crate as string) && c.readsItsCrates())) out.push({ name: "Cargo.toml", ecosystem: "crates.io", dependencies: count, bare: true });
+    // A workspace root that declares nothing itself: its members' manifests say where their crates come from, and a
+    // member whose list could not be read, or one in a folder this walk does not enter (`vendor/`, `target/`), is
+    // reached only through it. Listed, so that the private-source rules read it with its members (the lead's check
+    // of 2026-12-27: such a root was read by nobody, and a private crate of a member was looked up).
+    else if (!broken && count === 0 && declaresCargoWorkspace(content)) out.push({ name: "Cargo.toml", ecosystem: "crates.io", dependencies: 0 });
+    else if (!broken && count === 0 && !covered && text !== null) out.push({ name: "Cargo.toml", ecosystem: "crates.io", dependencies: 0, bare: true });
   }
   if (names.includes("pyproject.toml")) {
+    const held = (content: string): boolean => covers.some((c) => c.coversPythonProject(pythonProjectOf(content), below(c.rel, rel)));
+    const named = (content: string): boolean => {
+      const project = pythonProjectOf(content);
+      return project !== null && covers.some((c) => c.coversPythonProject(project, null));
+    };
     try {
-      const content = read("pyproject.toml") ?? "";
+      const content = read("pyproject.toml", "PyPI") ?? "";
       const broken = tomlSyntaxProblem(content);
       if (broken) {
-        out.push({ name: "pyproject.toml", ecosystem: "PyPI", dependencies: 0, unreadable: `it is not valid TOML: ${broken}` });
+        // A member of a project above is one with a comma missing too. Taken for a project of its own, the plain name it gives counted
+        // for a package of PyPI, and the lockfile's word that it is from git for nothing: the scan sent it (2027-01-01; in 6.7.2 too).
+        out.push({ name: "pyproject.toml", ecosystem: "PyPI", dependencies: 0, unreadable: `it is not valid TOML: ${broken}`, ...(held(content) ? { held: true as const } : {}) });
         return out;
       }
       const declared = parsePyprojectDependencies(content);
-      const count = declared.deps.length + declared.devDeps.length;
-      const project = /^name\s*=\s*["']([^"']+)["']/m.exec(tomlTable(content, "project") ?? tomlTable(content, "tool.poetry") ?? "")?.[1] ?? null;
-      if (count > 0 && !(project && covers.some((c) => c.coversPythonProject(project)))) out.push({ name: "pyproject.toml", ecosystem: "PyPI", dependencies: count });
+      // Or dependencies in a spelling that reader does not name (`[tool.poetry.dependencies.<name>]`): F15.
+      const count = declared.deps.length + declared.devDeps.length || tomlDependencyEntries(content, "pyproject");
+      const project = pythonProjectOf(content);
+      if (count > 0 && !named(content)) out.push({ name: "pyproject.toml", ecosystem: "PyPI", dependencies: count, ...(held(content) ? { held: true as const } : {}) });
+      // A project a lockfile above lists: its own file says where a dependency comes from that the lock does not hold yet, and
+      // nobody read it (uv: fifth review of the readers, U1, 2026-12-29; Poetry and PDM: a private git dependency of a member was
+      // sent once a poetry.lock older than it appeared at the root, review of 2026-12-31, D1). `named`: of a Poetry or PDM member only
+      // the sources it gives by name; an index of its own is not the root's, and would withhold every package no lockfile holds.
+      else if (named(content)) out.push({ name: "pyproject.toml", ecosystem: "PyPI", dependencies: count, bare: true, ...(covers.some((c) => c.coversUvProject(project as string)) ? {} : { named: true as const }) });
     } catch {
       // unreadable: nothing can be said about it
     }
@@ -638,13 +827,13 @@ const samePath = (a: string, b: string) => (caselessPaths ? a.toLowerCase() === 
  * repository root itself.
  */
 export function workspaceSearchDirs(dir: string): string[] {
-  if (fs.existsSync(path.join(dir, ".git"))) return [];
+  if (projectExists(path.join(dir, ".git"))) return [];
   const above: string[] = [];
   for (let at = dir, level = 0; level < MAX_REPOSITORY_PARENTS; level++) {
     const parent = path.dirname(at);
     if (parent === at) break;
     above.push(parent);
-    if (fs.existsSync(path.join(parent, ".git"))) return above;
+    if (projectExists(path.join(parent, ".git"))) return above;
     at = parent;
   }
   const home = path.resolve(os.homedir());
@@ -657,23 +846,60 @@ export function workspaceSearchDirs(dir: string): string[] {
   return out;
 }
 
-/** The `[package] name` of the Cargo.toml in `dir`, or null. */
-function crateNameIn(dir: string): string | null {
+/**
+ * What a file above or beside the start folder shows, for the question which workspace a member belongs to (and, as of a `known` start, for the
+ * crates a damaged Cargo.toml names, which are withheld: heardCrates in live/index.ts). Of a start this process
+ * knew to be a member (`known`): both sides of a conflict and what stands beside NULs, so that it is not let go for the length of the damage.
+ * Of any other, what 6.7.2 reads there: a file in a conflict says nothing, one with NULs what stands beside them. A start moved to the
+ * workspace's root on more than that leaves its own settings read by nobody, and what only they keep back was sent (reviews of 2027-01-02).
+ * Up to the bound for any file, not its kind's (a Cargo.lock of 7 MB was taken for one that does not hold the member: 2027-01-01, B1).
+ */
+export function shownText(file: string, known: boolean): string {
+  const got = readRuleFile(file, { bytes: maxLockfileBytes(""), words: "", uncounted: true, pastItsKind: true });
+  const text = got.state === "read" ? got.text : got.state === "unreadable" && got.bytes ? got.bytes.toString("utf8") : "";
+  return known ? text.replaceAll("\0", "") : hasMergeConflict(text) ? "" : text;
+}
+
+/** The manifest in `file`, or what a damaged one shows (shownText). */
+function memberText(file: string, known: boolean): string {
   try {
-    return /^\s*name\s*=\s*"([^"]+)"/m.exec(tomlTable(readTextFile(path.join(dir, "Cargo.toml")), "package") ?? "")?.[1] ?? null;
+    return readTextFile(file);
+  } catch {
+    return shownText(file, known);
+  }
+}
+
+/** The `[package] name` of the Cargo.toml in `dir`, or null. */
+function crateNameIn(dir: string, known: boolean): string | null {
+  try {
+    return /^[^\S\n\r\u2028\u2029]*name\s*=\s*"([^"\n]+)"/m.exec(tomlTable(memberText(path.join(dir, "Cargo.toml"), known), "package") ?? "")?.[1] ?? null;
   } catch {
     return null;
   }
 }
 
 /** The project name of the pyproject.toml in `dir` (`[project]` or `[tool.poetry]`), or null. */
-function pythonProjectIn(dir: string): string | null {
+function pythonProjectIn(dir: string, known: boolean): string | null {
   try {
-    const content = readTextFile(path.join(dir, "pyproject.toml"));
-    return /^name\s*=\s*["']([^"']+)["']/m.exec(tomlTable(content, "project") ?? tomlTable(content, "tool.poetry") ?? "")?.[1] ?? null;
+    const content = memberText(path.join(dir, "pyproject.toml"), known);
+    return pythonProjectOf(content);
   } catch {
     return null;
   }
+}
+
+const pythonProjectOf = (content: string): string | null => /^name\s*=\s*["']([^"'\n]+)["']/m.exec(tomlTable(content, "project") ?? tomlTable(content, "tool.poetry") ?? "")?.[1] ?? null;
+
+/**
+ * The start folders this process has found to be members, each with its place below the workspace. A member whose name is changed while the
+ * server runs (half typed, and saved) is that workspace's still, where the lockfile or the workspace lists its folder; read alone, a name the
+ * lockfile takes from git was sent (2027-01-01). One under another name from the start may be a new package: it is read alone, as in 6.7.2.
+ */
+const knownMembers = new Set<string>();
+const memberKey = (start: string, rel: string): string => `${start}\0${rel}`;
+const knownMember = (start: string, rel: string): boolean => knownMembers.has(memberKey(start, rel));
+function noteMember(start: string, rel: string): void {
+  if (knownMembers.size < 1_000) knownMembers.add(memberKey(start, rel));
 }
 
 /**
@@ -688,39 +914,50 @@ export function findWorkspaceRoot(dir: string): { redirect: WorkspaceRedirect } 
   const start = path.resolve(dir);
   let names: string[];
   try {
-    names = fs.readdirSync(start);
+    names = projectReaddirSync(start);
   } catch {
     return null;
   }
   const own = new Set(lockfilesIn(start, names).map(lockEcosystem));
   const wantsJs = names.includes("package.json") && !own.has("npm");
-  const crate = names.includes("Cargo.toml") && !own.has("rust") ? crateNameIn(start) : null;
-  const project = names.includes("pyproject.toml") && !own.has("python") ? pythonProjectIn(start) : null;
+  const wantsRust = names.includes("Cargo.toml") && !own.has("rust");
+  const wholeCrate = wantsRust ? crateNameIn(start, false) : null;
+  // By its folder a crate or a Python project is the workspace's only where this process knew it to be: at the workspace's root its own settings
+  // (.cargo/config.toml, uv.toml, an index) may be read by nobody, and a name from the registry they set was sent (2027-01-01, 2027-01-02). (A workspace root of its own is a member of none.)
+  const lists = (cover: LockCover, rel: string): boolean => knownMember(start, rel) && cover.listsCrateFolder(rel) && !/^[ \t]{0,64}\[workspace/m.test(memberText(path.join(start, "Cargo.toml"), true));
+  const wantsPython = names.includes("pyproject.toml") && !own.has("python");
+  const wholeProject = wantsPython ? pythonProjectIn(start, false) : null;
   // A Go module's go.mod is its own, but the go.work that uses it decides what is built.
   const wantsGo = names.includes("go.mod") && !names.includes("go.work") && [...own].every((e) => e === "go");
-  if (!wantsJs && !crate && !project && !wantsGo) return null;
-  const work = wantsGo ? goWorkFor(start) : null;
+  if (!wantsJs && !wantsRust && !wantsPython && !wantsGo) return null;
+  const work = wantsGo ? goWorkRootFor(start, (file) => memberText(file, knownMember(start, path.relative(path.dirname(file), start).replace(/\\/g, "/")))) : null;
   let unconfirmed: { path: string; kind: string } | null = null;
   for (const ancestor of workspaceSearchDirs(start)) {
     const rel = path.relative(ancestor, start).replace(/\\/g, "/");
+    const known = knownMember(start, rel);
+    const crate = wholeCrate ?? (wantsRust && known ? crateNameIn(start, true) : null);
+    const project = wholeProject ?? (wantsPython && known ? pythonProjectIn(start, true) : null);
     const locks = lockfilesIn(ancestor);
-    const cover = new LockCover(ancestor, "", locks);
-    const candidates: Array<{ lockfile: string; member: () => boolean }> = [];
+    const cover = new LockCover(ancestor, "", locks, known);
+    const candidates: Array<{ lockfile: string; member: () => boolean; nameless?: boolean }> = [];
     if (wantsJs) {
       const lockfile = ["npm-shrinkwrap.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb"].find((n) => locks.includes(n));
       if (lockfile) candidates.push({ lockfile, member: () => cover.coversPackageJson(rel) });
     }
-    if (crate && locks.includes("Cargo.lock")) candidates.push({ lockfile: "Cargo.lock", member: () => cover.coversCrate(crate) });
-    if (project) {
+    if (wantsRust && locks.includes("Cargo.lock")) candidates.push({ lockfile: "Cargo.lock", member: () => (crate !== null && cover.coversCrate(crate)) || lists(cover, rel), nameless: crate === null });
+    if (wantsPython) {
       const lockfile = ["uv.lock", "poetry.lock", "pdm.lock"].find((n) => locks.includes(n));
-      if (lockfile) candidates.push({ lockfile, member: () => cover.coversPythonProject(project) });
+      if (lockfile) candidates.push({ lockfile, member: () => cover.coversPythonProject(project, known ? rel : null), nameless: project === null });
     }
-    if (wantsGo && fs.existsSync(path.join(ancestor, "go.work"))) {
-      candidates.push({ lockfile: "go.work", member: () => work !== null && samePath(path.resolve(work.file), path.join(ancestor, "go.work")) });
+    if (wantsGo && projectExists(path.join(ancestor, "go.work"))) {
+      candidates.push({ lockfile: "go.work", member: () => work !== null && samePath(path.resolve(work), path.join(ancestor, "go.work")) });
     }
-    for (const { lockfile, member } of candidates) {
-      if (member()) return { redirect: { root: ancestor, startedIn: start, lockfile, kind: WORKSPACE_KIND[lockfile] ?? lockfile } };
-      unconfirmed ??= { path: path.join(ancestor, lockfile), kind: WORKSPACE_KIND[lockfile] ?? lockfile };
+    for (const { lockfile, member, nameless } of candidates) {
+      if (member()) {
+        noteMember(start, rel);
+        return { redirect: { root: ancestor, startedIn: start, lockfile, kind: WORKSPACE_KIND[lockfile] ?? lockfile } };
+      }
+      if (!nameless) unconfirmed ??= { path: path.join(ancestor, lockfile), kind: WORKSPACE_KIND[lockfile] ?? lockfile };
     }
   }
   return unconfirmed ? { unconfirmed } : null;
@@ -751,7 +988,7 @@ const PROJECT_FILES = ["package.json", "Cargo.toml", "pyproject.toml", "requirem
 function holdsProject(dir: string): boolean {
   let names: string[];
   try {
-    names = fs.readdirSync(dir);
+    names = projectReaddirSync(dir);
   } catch {
     return false;
   }
@@ -765,7 +1002,7 @@ const MAX_CLIMB = 3;
 function foreignProject(dir: string): boolean {
   let names: string[];
   try {
-    names = fs.readdirSync(dir);
+    names = projectReaddirSync(dir);
   } catch {
     return false;
   }
@@ -785,7 +1022,7 @@ function projectBelow(dir: string): boolean {
     for (const d of queue) {
       let entries: fs.Dirent[];
       try {
-        entries = fs.readdirSync(d, { withFileTypes: true });
+        entries = projectReaddirSync(d, { withFileTypes: true });
       } catch {
         continue;
       }
@@ -819,7 +1056,7 @@ export function nearestProjectAbove(dir: string): string | null {
   // b-nogit: a parent outside any repository became the project).
   const above = workspaceSearchDirs(start);
   const repoRoot = above[above.length - 1];
-  if (!repoRoot || !fs.existsSync(path.join(repoRoot, ".git"))) return null;
+  if (!repoRoot || !projectExists(path.join(repoRoot, ".git"))) return null;
   for (const ancestor of above.slice(0, MAX_CLIMB)) {
     if (holdsProject(ancestor)) return ancestor;
     if (foreignProject(ancestor)) return null;
@@ -827,11 +1064,75 @@ export function nearestProjectAbove(dir: string): string | null {
   return null;
 }
 
+/**
+ * Thrown by the walk when a folder it reads holds a link (a junction or symbolic link) whose target, as its text says,
+ * is a network path on another machine or a Windows device path (path-reach.ts), or a link that cannot be judged.
+ * The live layer is then FAILED (init-failure.ts words the reason): nothing of the project is read, every name is
+ * withheld and every tool answers NOT CHECKED.
+ *
+ * Audit 2026-12-22, S6: a repository holding `vendor-shared -> \\host\share\x` made the start-up walk resolve the link
+ * (realpathSync.native) and list its target, so Windows connected to that host over SMB and signed in with the user's
+ * credentials (vulnerability_scan then timed out after 24.3 s). Why the whole project and not the link alone: a link is
+ * followed by every call on a path through it, an lstat included, and more than a hundred readers open fixed file names
+ * in the project's folders (and through workspace globs) without the walk; skipping the link would leave all of them to
+ * follow it. Only folders the walk reads are judged: links inside an excluded or ignored folder (node_modules) are listed
+ * by name and never followed.
+ */
+export class LinkNotFollowedError extends Error {
+  constructor(readonly refused: RefusedLink) {
+    super(refused.reach === null ? "a link that could not be judged was not followed" : "a link whose target is a network path or a device was not followed");
+    // Where the judge gave up (the link could not be read, or leads through more links or names than are walked), the
+    // reason says that, and not where the link leads (init-failure.ts).
+    this.name = refused.reach === null ? "LinkNotJudged" : "LinkNotFollowed";
+  }
+}
+
+/** The first link among `children` (a listing of `dir`) that is not followed (path-links.ts), or null. Reads only the links' own targets. */
+export function refusedLinkAmong(dir: string, children: readonly fs.Dirent[]): RefusedLink | null {
+  for (const child of children) {
+    if (!child.isSymbolicLink()) continue;
+    const refused = refusedLinkOnPath(path.join(dir, child.name), { below: dir });
+    if (refused) return { ...refused, met: path.join(dir, child.name) };
+  }
+  return null;
+}
+
+/** Throws LinkNotFollowedError when `dir` holds a link that is not followed; a folder that cannot be listed holds none it would read. */
+function judgeLinksIn(dir: string): void {
+  let children: fs.Dirent[];
+  try {
+    children = projectReaddirSync(dir, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  const refused = refusedLinkAmong(dir, children);
+  if (refused) throw new LinkNotFollowedError(refused);
+}
+
 export function scanProjectTree(
   root: string,
   limits: { maxDepth: number; maxProjects: number; maxExcludedDirs?: number } = { maxDepth: MAX_DEPTH, maxProjects: MAX_PROJECTS },
-  options: { includeFixtures?: boolean } = {},
+  options: { includeFixtures?: boolean; signFolders?: boolean } = {},
 ): { entries: ProjectTreeEntry[]; discovery: TreeDiscovery } {
+  // One reading of each Cargo workspace's members for the walk, kept for the start of the live layer on what it gives.
+  return oneMemberPass(() => {
+    const reads = new Map<string, FileSignature>();
+    const tree = options.signFolders ? withReadsNoted(root, reads, () => scanTree(root, limits, options)) : scanTree(root, limits, options);
+    // (Not a folder, nor a file that was not there: the folders' own signatures say what is in them.)
+    if (options.signFolders) tree.discovery.readFiles = { ...Object.fromEntries([...reads].filter(([, signature]) => signature !== ABSENT && !ofFolder(signature))), ...tree.discovery.readFiles };
+    keepMemberPass(tree.discovery);
+    return tree;
+  });
+}
+
+function scanTree(
+  root: string,
+  limits: { maxDepth: number; maxProjects: number; maxExcludedDirs?: number },
+  options: { includeFixtures?: boolean; signFolders?: boolean },
+): { entries: ProjectTreeEntry[]; discovery: TreeDiscovery } {
+  // Before any file of the project or of a folder above it (up to the repository's root, which the search for a
+  // workspace reads) is opened: their links are judged by their targets' text (audit 2026-12-22, S6).
+  for (const dir of [root, ...workspaceSearchDirs(path.resolve(root))]) judgeLinksIn(dir);
   const above = nearestProjectAbove(root);
   if (above) {
     const inner = scanProjectTree(above, limits, options);
@@ -849,7 +1150,7 @@ export function scanProjectTree(
 function walkProjectTree(
   root: string,
   limits: { maxDepth: number; maxProjects: number; maxExcludedDirs?: number },
-  options: { includeFixtures?: boolean },
+  options: { includeFixtures?: boolean; signFolders?: boolean },
 ): { entries: ProjectTreeEntry[]; discovery: TreeDiscovery } {
   const entries: ProjectTreeEntry[] = [{ dir: root, scan: scanCurrentProject(root) }];
   const ignore = new IgnoreRules(root);
@@ -868,11 +1169,38 @@ function walkProjectTree(
   let notCoveredCount = 0;
   const fixtures = { count: 0, dirs: [] as string[] };
   const unlocked: NonNullable<TreeDiscovery["unlockedManifests"]> = [];
+  const forSources: NonNullable<TreeDiscovery["unlockedForSources"]> = [];
+  const lockedMembers: string[] = [];
+  /** The ones that declare no dependency: read in the places the others leave. */
+  const bareForSources: typeof forSources = [];
+  /** The two manifests in the folder of a project that is scanned: one with neither a lockfile of its kind nor a dependency makes no group. */
+  const noteBareInProject = (rel: string, names: string[], locks: string[], scan: ProjectScanResult) => {
+    for (const [name, language, ecosystem] of [["package.json", "npm", "npm"], ["Cargo.toml", "rust", "crates.io"]] as const) {
+      if (names.includes(name) && !scan.depsByEcosystem[language] && !locks.some((lock) => lockEcosystem(lock) === language)) bareForSources.push({ path: rel ? `${rel}/${name}` : name, ecosystem });
+    }
+  };
   let unlockedCount = 0;
   const gitignoredScanned: string[] = [];
   const registryConfigDirs: string[] = [];
+  const dotenvOnlyDirs: string[] = [];
+  let registryConfigDirsTruncated = false;
   const noteRegistryConfig = (dir: string, names: string[]) => {
-    if (registryConfigDirs.length < MAX_REGISTRY_CONFIG_DIRS && names.some((n) => REGISTRY_CONFIG_FILES.has(n))) registryConfigDirs.push(dir);
+    if (!holdsRegistrySettings(names)) return;
+    if (registryConfigDirs.length < SETTINGS_FOLDERS.bound) {
+      registryConfigDirs.push(dir);
+      if (!holdsFile(names, REGISTRY_CONFIG_FILES)) dotenvOnlyDirs.push(dir);
+    }
+    else registryConfigDirsTruncated = true;
+  };
+  /** A folder whose pyproject.toml could not be read: the rules read it for the names in its bytes (private-packages.ts), so it counts as one that holds settings. */
+  const noteUnreadPyproject = (dir: string) => {
+    if (registryConfigDirs.at(-1) === dir) return;
+    if (registryConfigDirs.length >= SETTINGS_FOLDERS.bound) registryConfigDirsTruncated = true;
+    else registryConfigDirs.push(dir);
+  };
+  const projectDirs: string[] = [];
+  const noteProjectDir = (dir: string, names: string[], locks: string[]) => {
+    if (projectDirs.length < MAX_PROJECT_DIRS && (locks.length > 0 || names.some(isProjectManifest))) projectDirs.push(dir);
   };
   const noteSkipped = (lockPath: string, reason: SkipReason) => {
     skippedCount++;
@@ -890,9 +1218,14 @@ function walkProjectTree(
   };
   // One directory listing per directory: it decides both whether the
   // directory is a project and which children to descend into.
+  // Each folder's signature before it is listed (TreeDiscovery.dirSignatures), for the live layer's walk only
+  // (`signFolders`): one stat call per folder listed, 2,200 on a tree of 2,000 folders.
+  const signatures = new Map<string, string>();
   const listing = (dir: string): fs.Dirent[] | null => {
+    const key = path.resolve(dir);
+    if (options.signFolders && !signatures.has(key)) signatures.set(key, fileSignature(dir));
     try {
-      return fs.readdirSync(dir, { withFileTypes: true });
+      return projectReaddirSync(dir, { withFileTypes: true });
     } catch {
       return null;
     }
@@ -965,7 +1298,7 @@ function walkProjectTree(
   const realKey = (p: string) => (process.platform === "win32" || process.platform === "darwin" ? p.toLowerCase() : p);
   const realOf = (p: string): string | null => {
     try {
-      return fs.realpathSync.native(p);
+      return projectRealpathNative(p);
     } catch {
       return null;
     }
@@ -1010,7 +1343,8 @@ function walkProjectTree(
       }
       let real = path.join(dirReal, child.name);
       if (link) {
-        // A junction or symbolic link. One to a file is read as that file (lockfilesIn); one that leads nowhere holds nothing.
+        // A junction or symbolic link, judged with its folder's listing (refusedLinkAmong): its target is local.
+        // One to a file is read as that file (lockfilesIn); one that leads nowhere holds nothing.
         const target = realOf(sub);
         if (target === null || !isDirectoryPath(target)) continue;
         if (!inRoot(target)) {
@@ -1038,6 +1372,9 @@ function walkProjectTree(
         noteSkipped(`${childRel}/`, "unreadable");
         continue;
       }
+      // Its own links, before any file in it is opened (its .gitignore, manifests, lockfiles): S6.
+      const refusedHere = refusedLinkAmong(sub, grandchildren);
+      if (refusedHere) throw new LinkNotFollowedError(refusedHere);
       walked.add(realKey(real));
       if (!options.includeFixtures && FIXTURE_DIRS.has(child.name.toLowerCase())) {
         const before = fixtures.count;
@@ -1054,11 +1391,14 @@ function walkProjectTree(
       noteRegistryConfig(sub, names);
       // Every lockfile, .gitignore-listed or not: it is what is installed.
       const locks = lockfilesIn(sub, names);
+      noteProjectDir(sub, names, locks);
       const here = locks.length > 0 ? [...covers, new LockCover(sub, childRel, locks)] : covers;
       if (locks.length > 0) {
         const reason = depth > limits.maxDepth ? "depth" : entries.length >= limits.maxProjects ? "project_limit" : null;
         if (reason === null) {
-          entries.push({ dir: sub, scan: scanCurrentProject(sub) });
+          const scan = scanCurrentProject(sub);
+          entries.push({ dir: sub, scan });
+          noteBareInProject(childRel, names, locks, scan);
           for (const name of locks) if (ignore.ignores(`${childRel}/${name}`, false)) gitignoredScanned.push(`${childRel}/${name}`);
         } else {
           for (const name of locks) noteSkipped(`${childRel}/${name}`, reason);
@@ -1066,8 +1406,16 @@ function walkProjectTree(
       } else {
         // No lockfile here: a manifest is covered only when a lockfile above holds it as a workspace member.
         for (const manifest of unlockedManifestsIn(sub, childRel, names, here)) {
+          const readForSources = (name: string) => /(?:^|\/)(?:Cargo\.toml|package\.json)$/.test(name);
+          // (A pyproject.toml that reads is a group of its own; one that does not may still hide a private index: third review, H3;
+          // and one a uv.lock covers is no group, so its sources are read here: U1.)
+          if (readForSources(manifest.name) || manifest.unreadable !== undefined || manifest.bare) (manifest.bare ? bareForSources : forSources).push({ path: `${childRel}/${manifest.name}`, ecosystem: manifest.ecosystem, ...(manifest.unreadable !== undefined ? { unread: true as const } : {}), ...(manifest.named ? { named: true as const } : {}) });
+          if (manifest.name === "pyproject.toml" && manifest.unreadable !== undefined) noteUnreadPyproject(sub);
+          if (manifest.bare) continue;
           unlockedCount++;
-          if (unlocked.length < MAX_LISTED_UNLOCKED) unlocked.push({ path: `${childRel}/${manifest.name}`, ecosystem: manifest.ecosystem, dependencies: manifest.dependencies, ...(manifest.unreadable ? { unreadable: manifest.unreadable } : {}) });
+          if (manifest.held) lockedMembers.push(`${childRel}/${manifest.name}`);
+          const listed = unlocked.filter((u) => readForSources(u.path) === readForSources(manifest.name)).length;
+          if (listed < MAX_LISTED_UNLOCKED) unlocked.push({ path: `${childRel}/${manifest.name}`, ecosystem: manifest.ecosystem, dependencies: manifest.dependencies, ...(manifest.unreadable ? { unreadable: manifest.unreadable } : {}) });
         }
       }
       walk(sub, childRel, depth + 1, grandchildren, here, real);
@@ -1079,7 +1427,21 @@ function walkProjectTree(
   noteUnsupported(root, "", rootNames);
   const rootLocks = lockfilesIn(root, rootListing.map((d) => d.name));
   for (const name of rootLocks) if (ignore.ignores(name, false)) gitignoredScanned.push(name);
+  noteBareInProject("", rootNames, rootLocks, entries[0].scan);
   walk(root, "", 1, rootListing, rootLocks.length > 0 ? [new LockCover(root, "", rootLocks)] : [], realRoot);
+  const unlockedForSources = [...forSources, ...bareForSources].slice(0, UNLOCKED_READ.bound);
+  const watchedSignatures = (): Record<string, string> => {
+    const top = path.resolve(root);
+    const out: Record<string, string> = {};
+    for (const d of [top, ...projectDirs, ...registryConfigDirs]) {
+      for (let up = path.resolve(d); ; up = path.dirname(up)) {
+        const signature = signatures.get(up);
+        if (signature !== undefined) out[up] = signature;
+        if (up === top || path.dirname(up) === up || !up.startsWith(top)) break;
+      }
+    }
+    return out;
+  };
   return {
     entries,
     discovery: {
@@ -1096,8 +1458,14 @@ function walkProjectTree(
       ...(notCoveredCount > 0 ? { notCovered, notCoveredCount } : {}),
       ...(fixtures.count > 0 ? { fixtures } : {}),
       ...(unlockedCount > 0 ? { unlockedManifests: unlocked, unlockedManifestsCount: unlockedCount } : {}),
+      ...(unlockedForSources.length > 0 ? { unlockedForSources } : {}),
+      ...(lockedMembers.length > 0 ? { lockedMembers } : {}),
       ...(gitignoredScanned.length > 0 ? { gitignoredScanned } : {}),
       ...(registryConfigDirs.length > 0 ? { registryConfigDirs } : {}),
+      ...(dotenvOnlyDirs.length > 0 ? { dotenvOnlyDirs } : {}),
+      ...(registryConfigDirsTruncated ? { registryConfigDirsTruncated } : {}),
+      ...(projectDirs.length > 0 ? { projectDirs } : {}),
+      ...(options.signFolders ? { dirSignatures: watchedSignatures() } : {}),
     },
   };
 }
@@ -1122,7 +1490,7 @@ export function discoveryFor(root: string): TreeDiscovery {
 }
 
 /** A lockfile problem as the notes read it (lockfile-types.ts LockfileProblem). */
-export type LockfileProblemLike = { file: string; error: string; skipped?: number; partial?: true; conflict?: true; refused?: true; notCrossChecked?: true; mergeConflict?: true; behindManifest?: true; interior?: true };
+export type LockfileProblemLike = { file: string; error: string; skipped?: number; partial?: true; conflict?: true; refused?: true; notCrossChecked?: true; mergeConflict?: true; agreed?: number; behindManifest?: true; interior?: true };
 
 /**
  * The kinds, kept apart: a file that could not be read (UNREADABLE), one read
@@ -1174,8 +1542,12 @@ export function isLockfileName(file: string): boolean {
  */
 export function lockfileProblemNotes(problems: LockfileProblemLike[], show: (file: string) => string = (f) => f): string[] {
   const listed = (ps: LockfileProblemLike[]) => `${ps.slice(0, 3).map((p) => `${show(p.file)} (${p.error})`).join("; ")}${ps.length > 3 ? "; ..." : ""}`;
-  const { unreadable, partial, refused, conflicts, uncrossed, mergeConflicts } = splitLockfileProblems(problems);
+  const { unreadable, partial, refused, conflicts, uncrossed, mergeConflicts: conflicted } = splitLockfileProblems(problems);
   const notes: string[] = [];
+  // A requirements file whose sides pin something alike was read as far as they agree.
+  const agreed = conflicted.filter((p) => p.agreed);
+  const mergeConflicts = conflicted.filter((p) => !p.agreed);
+  if (agreed.length > 0) notes.push(`NOT CHECKED (merge conflict): ${listed(agreed)}.`);
   if (mergeConflicts.length > 0) {
     const n = mergeConflicts.length;
     const files = `${mergeConflicts.slice(0, 3).map((p) => show(p.file)).join(", ")}${n > 3 ? ", ..." : ""}`;
@@ -1338,6 +1710,7 @@ export function treeResolutionGroups(entries: ProjectTreeEntry[]): Array<{
   deps: string[];
   devDeps: string[];
   targets: Record<string, string>;
+  namesRead?: ReadonlyMap<string, FileSignature>;
 }> {
   return entries.flatMap(({ dir, scan }) => {
     const byLanguage = { ...scan.depsByEcosystem };
@@ -1349,12 +1722,24 @@ export function treeResolutionGroups(entries: ProjectTreeEntry[]): Array<{
         byLanguage[language] = { deps: [], devDeps: [] };
       }
     }
+    // A manifest whose every dependency is in a spelling the scanner does not name is a project too: with no group,
+    // the registry, index, git or path each dependency names was never read, and asked about by name it was sent
+    // to the public registry (cloud review 2026-12-22, F15).
+    for (const [language, manifest, kind] of [["rust", "Cargo.toml", "cargo"], ["python", "pyproject.toml", "pyproject"]] as const) {
+      if (byLanguage[language]) continue;
+      try {
+        if (projectExists(path.join(dir, manifest)) && tomlDependencyEntries(readTextFile(path.join(dir, manifest)), kind) > 0) byLanguage[language] = { deps: [], devDeps: [] };
+      } catch {
+        // Not readable: nothing can be said about it here.
+      }
+    }
     return Object.entries(byLanguage).map(([language, { deps, devDeps }]) => ({
       dir,
       language,
       deps,
       devDeps,
       targets: scan.depTargets,
+      ...(scan.namesRead ? { namesRead: scan.namesRead } : {}),
     }));
   });
 }

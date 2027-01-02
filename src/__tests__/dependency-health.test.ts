@@ -339,7 +339,7 @@ describe("dependency_health — an unreadable lockfile withholds the score (M5)"
 
   // A conflicted lockfile is not read, and package.json's pins are not read in its place: nothing is scored.
   it("merge-conflict markers: no score, no counts, NOT CHECKED for the lockfile", async () => {
-    const result = await executeDependencyHealth(noDb, {}, conflicted(`{\n<<<<<<< HEAD\n  "lockfileVersion": 3,\n=======\n  "lockfileVersion": 2,\n>>>>>>> branch\n}\n`));
+    const result = await executeDependencyHealth(noDb, {}, conflicted(`{\n<<<<<<< HEAD\n  "lockfileVersion": 3,\n=======\n  "lockfileVersion": 2,\n>>>>>>> branch\n  "packages": {}\n}\n`));
     expect(result.healthScore).toBeNull();
     expect(result.healthScoreBasis).toBeUndefined();
     expect(result.vulnerableCount).toBeNull();
@@ -415,7 +415,7 @@ describe("dependency_health — one population for the registry rows and the vul
  * the scan's (UNREADABLE / PARTIAL / REFUSED).
  */
 describe("dependency_health — why a score is withheld, and what a partial one rests on", () => {
-  const intel = (files: Record<string, string>, groups: Array<{ language: string; deps: string[] }>) => {
+  const intel = (files: Record<string, string>, groups: Array<{ language: string; deps: string[]; sub?: string }>) => {
     const dir = fs.mkdtempSync(path.join(root, "r3-"));
     for (const [rel, body] of Object.entries(files)) {
       fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
@@ -424,12 +424,12 @@ describe("dependency_health — why a score is withheld, and what a partial one 
     delete process.env.FOURDA_OFFLINE;
     const li = new LiveIntelligence(new Database(":memory:"));
     process.env.FOURDA_OFFLINE = "true";
-    li.initFromDependencyGroups(groups.map((g) => ({ dir, devDeps: [], ...g })));
+    li.initFromDependencyGroups(groups.map(({ sub, ...g }) => ({ dir: sub ? path.join(dir, sub) : dir, devDeps: [], ...g })));
     li.fetchRegistryHealth = async () => [];
     (li as unknown as { lastVulnScan: VulnerabilityScanResult }).lastVulnScan = makeScan([makeEntry({ package: "requests", ecosystem: "PyPI", currentVersion: "2.19.0", vulnId: "GHSA-req", severity: "high" })]);
     return { li, dir };
   };
-  const conflicted = `{\n<<<<<<< HEAD\n  "lockfileVersion": 3,\n=======\n  "lockfileVersion": 2,\n>>>>>>> branch\n}\n`;
+  const conflicted = `{\n<<<<<<< HEAD\n  "lockfileVersion": 3,\n=======\n  "lockfileVersion": 2,\n>>>>>>> branch\n  "packages": {}\n}\n`;
 
   // A merge-conflicted lockfile is not this case any more (it is not read, and nothing stands in for it).
   it("an unreadable lockfile: withheldReason lockfile_unreadable", async () => {
@@ -452,7 +452,13 @@ describe("dependency_health — why a score is withheld, and what a partial one 
   });
 
   it("a refused include: the checked part is scored, marked partial, worded REFUSED", async () => {
-    const { li } = intel({ "requirements.txt": "requests==2.19.0\n-r ../base.txt\n" }, [{ language: "python", deps: ["requests"] }]);
+    // The refused include is in a second project (svc): since 2026-12-20 it also leaves the index of
+    // svc's file unknown, so svc's own names are withheld (a1220-requirements-include-unread); the
+    // first project's requests is the checked part.
+    const { li } = intel({ "requirements.txt": "requests==2.19.0\n", "svc/requirements.txt": "six==1.16.0\n-r ../../base.txt\n" }, [
+      { language: "python", deps: ["requests"] },
+      { language: "python", deps: ["six"], sub: "svc" },
+    ]);
     const r = await executeDependencyHealth(noDb, {}, li);
     expect(r.healthScore).not.toBeNull();
     expect(r.withheldReason).toBeUndefined();

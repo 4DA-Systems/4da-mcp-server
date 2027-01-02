@@ -9,10 +9,13 @@
  * roots; `devDependencies` are not.
  */
 
-import * as fs from "node:fs";
 import * as path from "node:path";
 import { pushAll } from "../array-utils.js";
+import { existsBelow, refusedLinkOnPath } from "../path-links.js";
+import { noteMissing, noteRead } from "./reads-seen.js";
 import { readManifestText } from "./text-file.js";
+import { projectReaddirSync, projectStatSync } from "../project-fs.js";
+import { withoutEnd, withoutTail } from "../text-runs.js";
 
 export const DEPENDENCY_SECTIONS = ["dependencies", "optionalDependencies", "peerDependencies", "devDependencies"] as const;
 export type DependencySection = (typeof DEPENDENCY_SECTIONS)[number];
@@ -56,8 +59,11 @@ export function readManifestDeclarations(file: string): ManifestDeclarations | n
   } catch {
     return null;
   }
-  if (!pkg || typeof pkg !== "object" || Array.isArray(pkg)) return null;
-  const record = pkg as Record<string, unknown>;
+  return !pkg || typeof pkg !== "object" || Array.isArray(pkg) ? null : declarationsOf(pkg as Record<string, unknown>);
+}
+
+/** The declarations of a parsed package.json. */
+export function declarationsOf(record: Record<string, unknown>): ManifestDeclarations {
   const declared: DeclaredSpec[] = [];
   for (const section of DEPENDENCY_SECTIONS) {
     const entries = record[section];
@@ -82,7 +88,7 @@ const MAX_GLOBSTAR_DEPTH = 4;
 const NEVER_MEMBERS = new Set(["node_modules", ".git"]);
 
 /** `*` and `?` within one path segment, without a regular expression: a pattern is the scanned project's own text. */
-function segmentMatches(pattern: string, text: string): boolean {
+export function segmentMatches(pattern: string, text: string): boolean {
   let p = 0;
   let t = 0;
   let star = -1;
@@ -156,7 +162,7 @@ export function pnpmYamlList(content: string, key: string): string[] {
   let inside = false;
   for (const line of content.split(/\r?\n/)) {
     if (line.length > MAX_PATTERN_LENGTH * 8) continue;
-    const text = line.replace(/\s#.*$/, "");
+    const text = withoutTail(line, /\s#/g);
     if (/^\S/.test(text)) {
       inside = false;
       if (!text.startsWith(`${key}:`)) continue;
@@ -165,7 +171,7 @@ export function pnpmYamlList(content: string, key: string): string[] {
       else if (rest.startsWith("[") && rest.endsWith("]")) rest.slice(1, -1).split(",").forEach(add);
       continue;
     }
-    const item = inside ? /^\s*-\s*(.*?)\s*$/.exec(text) : null;
+    const item = inside ? /^\s*-\s*((?:\S.*)?)$/.exec(text.trimEnd()) : null;
     if (item) add(item[1]);
   }
   return items;
@@ -237,15 +243,15 @@ export function expandWorkspaces(cwd: string, patterns: string[]): WorkspaceMemb
     try {
       // A symlink or junction to a directory is a member too, as npm and pnpm read it (re-check
       // 2026-11-24: `packages/sym` pointing at a member was not one, and its name was sent).
+      // Judged by its target's text first (audit 2026-12-22, S6's class): a link to a network path or a device is no member.
       const linkedDir = (name: string) => {
         try {
-          return fs.statSync(path.join(cwd, rel, name)).isDirectory();
+          return !refusedLinkOnPath(path.join(cwd, rel, name), { below: cwd, systemFiles: true }) && projectStatSync(path.join(cwd, rel, name)).isDirectory();
         } catch {
           return false;
         }
       };
-      return fs
-        .readdirSync(path.join(cwd, rel), { withFileTypes: true })
+      return projectReaddirSync(path.join(cwd, rel), { withFileTypes: true })
         .filter((d) => (d.isDirectory() || (d.isSymbolicLink() && linkedDir(d.name))) && !NEVER_MEMBERS.has(d.name))
         .map((d) => d.name);
     } catch {
@@ -254,7 +260,7 @@ export function expandWorkspaces(cwd: string, patterns: string[]): WorkspaceMemb
   };
   const isDir = (rel: string): boolean => {
     try {
-      return fs.statSync(path.join(cwd, rel)).isDirectory();
+      return !refusedLinkOnPath(path.join(cwd, rel), { below: cwd, systemFiles: true }) && projectStatSync(path.join(cwd, rel)).isDirectory();
     } catch {
       return false;
     }
@@ -262,7 +268,11 @@ export function expandWorkspaces(cwd: string, patterns: string[]): WorkspaceMemb
   const walk = (rel: string, segments: string[], at: number, depth: number): void => {
     if (!complete) return;
     if (at === segments.length) {
-      if (rel !== "" && fs.existsSync(path.join(cwd, rel, "package.json"))) found.add(rel);
+      if (rel === "") return;
+      const manifest = path.join(cwd, rel, "package.json");
+      noteRead(manifest);
+      if (existsBelow(manifest, cwd)) found.add(rel);
+      else noteMissing(manifest, () => existsBelow(manifest, cwd));
       return;
     }
     const segment = segments[at];
@@ -286,7 +296,7 @@ export function expandWorkspaces(cwd: string, patterns: string[]): WorkspaceMemb
   }
   for (const raw of expandedPatterns) {
     const negated = raw.startsWith("!");
-    const pattern = raw.replace(/^!/, "").replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+$/, "");
+    const pattern = withoutEnd(raw.replace(/^!/, "").replace(/\\/g, "/").replace(/^\.\//, ""), "/");
     // Character classes are not expanded: say the member list may be short, never guess.
     if (/[{}[\]]/.test(pattern) || path.isAbsolute(pattern)) {
       complete = false;

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
  * Wildcard matching for patterns that come from files a repository controls
- * (Cargo `members` and `exclude`, workspace member globs).
+ * (uv's workspace members). Cargo's `members` are read by cargo-members.ts alone.
  *
  * No regular expression is built from the pattern. A pattern of many `*`
  * turned into `.*.*.*...` backtracks exponentially against a name that does
@@ -34,9 +34,4 @@ export function wildcardMatch(pattern: string, text: string): boolean {
   }
   while (p < pattern.length && pattern[p] === "*") p++;
   return p === pattern.length;
-}
-
-/** True when the pattern holds a wildcard this matcher reads. */
-export function hasWildcard(pattern: string): boolean {
-  return pattern.includes("*") || pattern.includes("?");
 }

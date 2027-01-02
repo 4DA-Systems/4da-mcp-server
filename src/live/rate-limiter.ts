@@ -106,7 +106,12 @@ export class RateLimiter {
 
   private refill(bucket: Bucket): void {
     const now = this.clock.now();
-    const elapsed = (now - bucket.lastRefill) / 1000;
+    // Never negative: the clock read here is the host's wall clock, and one that is set back (a time
+    // sync correcting a clock that ran ahead) made "elapsed" minus the size of the step. Ten days back
+    // took 864,000 tokens from a bucket of 60, and every lookup was refused as "this server's own
+    // request limit" until the clock caught up or the server was started again (audit 2026-12-19).
+    // A clock set back refills nothing and takes nothing.
+    const elapsed = Math.max(0, (now - bucket.lastRefill) / 1000);
     bucket.tokens = Math.min(bucket.maxTokens, bucket.tokens + elapsed * bucket.refillRate);
     bucket.lastRefill = now;
   }

@@ -32,11 +32,16 @@ if (!existsSync(emptyNpmrc)) writeFileSync(emptyNpmrc, "");
 process.env.NPM_CONFIG_USERCONFIG = emptyNpmrc;
 process.env.GOENV = "off";
 for (const key of ["GOPRIVATE", "GONOPROXY", "GONOSUMDB", "FOURDA_PRIVATE_PACKAGES", "npm_config_userconfig", "PIP_INDEX_URL", "PIP_EXTRA_INDEX_URL"]) delete process.env[key];
-process.env.PIP_CONFIG_FILE = "os.devnull";
+// pip's switch that loads no configuration file: the null device as Python names it (pipConfigFiles).
+process.env.PIP_CONFIG_FILE = process.platform === "win32" ? "nul" : "/dev/null";
 // The same for the rest of what the rules read (R7): npm's global npmrc, uv's user and system
 // uv.toml (UV_NO_CONFIG, uv's own switch), GOPROXY, the uv, npm and yarn variables and
 // FOURDA_PUBLIC_MIRRORS. Tests that exercise them pass their own environment. CARGO_HOME is left
 // alone: the cargo-platform suites run `cargo tree --offline` against the crates CI fetched into it.
+// The Cargo platform filter is off on Windows unless turned on (cargo-platform.ts cargoTreeOff): on for the suite, on
+// every platform, so its cargo stand-ins and the real `cargo tree` runs answer the same everywhere. The tests of the
+// switch itself set and unset it.
+process.env.FOURDA_CARGO_TREE = "on";
 process.env.NPM_CONFIG_GLOBALCONFIG = emptyNpmrc;
 process.env.UV_NO_CONFIG = "1";
 for (const key of Object.keys(process.env)) {

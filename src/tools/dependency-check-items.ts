@@ -7,7 +7,7 @@
 
 import type { CheckEcosystem } from "../live/release-metadata.js";
 import type { CheckItem, Signal, Verdict } from "./dependency-check-signals.js";
-import { describeReading, type RangeCheck, type Target } from "./dependency-check-versions.js";
+import { describeReading, type HoldFacts, type RangeCheck, type Target } from "./dependency-check-versions.js";
 import type { NpmWhy, Resolution } from "./dependency-check-resolution.js";
 
 export const ECOSYSTEMS: readonly CheckEcosystem[] = ["npm", "crates.io", "PyPI", "Go"];
@@ -79,6 +79,8 @@ export interface Resolved extends CheckItem {
   /** How `to` was read (describeReading). */
   readAs?: string;
   rangeCheck?: RangeCheck;
+  /** The release-age hold's facts about `to`, built beside `rangeCheck` (checkRangeFacts) when `to` is inside the hold: never part of the answer. */
+  holdFacts?: HoldFacts | null;
   /** Set when no single version could be chosen; the item is then blocked with this text. */
   unresolved?: string;
   /**

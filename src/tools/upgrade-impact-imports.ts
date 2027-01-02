@@ -18,10 +18,11 @@
  *      so a count of zero files is never mistaken for "not used".
  */
 
-import * as fs from "node:fs";
 import * as path from "node:path";
 import { normalizePypiName } from "../live/upgrade-pypi.js";
 import { goBasePath, goPathMajor } from "../live/upgrade-go.js";
+import { projectExists, projectReadFileSync, projectReaddirSync } from "../project-fs.js";
+import { betweenAll, withoutTail } from "../text-runs.js";
 
 // ---------------------------------------------------------------- Python
 
@@ -102,17 +103,17 @@ function sitePackagesDirs(root: string): string[] {
   for (const v of VENV_DIRS) {
     const venv = path.join(root, v);
     const win = path.join(venv, "Lib", "site-packages");
-    if (fs.existsSync(win)) out.push(win);
+    if (projectExists(win)) out.push(win);
     const lib = path.join(venv, "lib");
     let entries: string[] = [];
     try {
-      entries = fs.readdirSync(lib);
+      entries = projectReaddirSync(lib);
     } catch {
       continue;
     }
     for (const py of entries) {
       const sp = path.join(lib, py, "site-packages");
-      if (/^python\d/.test(py) && fs.existsSync(sp)) out.push(sp);
+      if (/^python\d/.test(py) && projectExists(sp)) out.push(sp);
     }
   }
   return out;
@@ -141,7 +142,7 @@ function readInstalledNames(root: string, dist: string): PythonImportNames | nul
   for (const sp of sitePackagesDirs(root)) {
     let entries: string[];
     try {
-      entries = fs.readdirSync(sp);
+      entries = projectReaddirSync(sp);
     } catch {
       continue;
     }
@@ -155,7 +156,7 @@ function readInstalledNames(root: string, dist: string): PythonImportNames | nul
         ["RECORD", namesFromRecord],
       ] as const) {
         try {
-          const names = read(fs.readFileSync(path.join(meta, file), "utf8"));
+          const names = read(projectReadFileSync(path.join(meta, file), "utf8"));
           if (names.length > 0) return { names: [...new Set(names)].sort(), source: "installed-metadata", evidence: `${rel}/${file}` };
         } catch {
           // no such file: try the next
@@ -170,7 +171,8 @@ function readInstalledNames(root: string, dist: string): PythonImportNames | nul
 export function pythonImportNames(root: string | null, dist: string): PythonImportNames {
   const installed = root ? readInstalledNames(root, dist) : null;
   if (installed) return installed;
-  const known = KNOWN_IMPORT_NAMES[normalizePypiName(dist)];
+  // Own keys only: a distribution named `constructor` read Object's constructor as its import names (review 9).
+  const known = Object.hasOwn(KNOWN_IMPORT_NAMES, normalizePypiName(dist)) ? KNOWN_IMPORT_NAMES[normalizePypiName(dist)] : undefined;
   if (known) return { names: known, source: "known-mapping" };
   return { names: [normalizePypiName(dist).replace(/-/g, "_")], source: "assumed" };
 }
@@ -193,14 +195,14 @@ export function scanPythonSource(source: string, names: string[], symbols: Set<s
     if (!names.some((n) => underModule(m[1], n))) continue;
     matches++;
     for (const part of m[2].replace(/[()]/g, "").split(",")) {
-      const name = part.trim().split(/\s+as\s+/)[0].trim();
+      const name = part.trim().split(/(?<!\s)\s+as\s+/)[0].trim();
       if (/^[A-Za-z_]\w*$/.test(name)) symbols.add(name);
     }
   }
   const importRe = /^[ \t]*import[ \t]+([^\n#]+)/gm;
   for (const m of text.matchAll(importRe)) {
     for (const part of m[1].split(",")) {
-      const [mod, alias] = part.trim().split(/\s+as\s+/).map((s) => s.trim());
+      const [mod, alias] = part.trim().split(/(?<!\s)\s+as\s+/).map((s) => s.trim());
       if (!mod || !names.some((n) => underModule(mod, n))) continue;
       matches++;
       bindings.push(alias ?? mod);
@@ -241,9 +243,9 @@ export function scanGoSource(source: string, mod: string, symbols: Set<string>):
   const spec = /^\s*(?:([A-Za-z_]\w*|\.|_)\s+)?"([^"]+)"/;
   // Line-leading blanks only (never `\s`, which restarts the match on every blank line) and a
   // bounded block (an unbounded one runs to the end of a file that has no closing parenthesis).
-  for (const m of source.matchAll(/^[ \t]*import[ \t]*\(([\s\S]{0,20000}?)\)/gm)) {
-    for (const line of m[1].split("\n")) {
-      const s = spec.exec(line.replace(/\/\/.*$/, ""));
+  for (const block of betweenAll(source, /^[ \t]*import[ \t]*\(/gm, /\)/g, 20_000)) {
+    for (const line of block.split("\n")) {
+      const s = spec.exec(withoutTail(line, /\/\//g));
       if (s) specs.push({ alias: s[1] ?? null, path: s[2] });
     }
   }

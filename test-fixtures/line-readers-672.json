@@ -1,0 +1,302 @@
+{
+ "slips": [
+  "",
+  "\"",
+  "'",
+  "[",
+  "]",
+  "{",
+  "}",
+  "=",
+  ",",
+  ".",
+  "#",
+  "x",
+  " ",
+  "\n",
+  "\r",
+  " "
+ ],
+ "layouts": [
+  {
+   "what": "uv, the project's own folder",
+   "kind": "pyproject",
+   "above": "[project]\nname = \"app\"\nversion = \"1\"\ndependencies = [\"idna\", \"zz-new\"]\n\n",
+   "block": "[tool.uv.sources]\nzz-new = { path = \".\", editable = true }\n",
+   "withheld": "EA9wC2AAYABgAGALYAtgAGALYAtgAGAAYABgAGAAYABoCwgPAA8AAABAAEAAAAAAgQsBC//7f9uEjQSNAAAAAAAAgA0ADcANAA05/Xn9+/37/fvd+/37/fv9+/37/fv9+/37/fvd+/373fv9+/37/fv9e93/////"
+  },
+  {
+   "what": "uv, a comment behind it",
+   "kind": "pyproject",
+   "above": "[project]\nname = \"app\"\nversion = \"1\"\ndependencies = [\"idna\", \"zz-new\"]\n\n",
+   "block": "[tool.uv.sources]\nzz-new = { path = \"./\" } # this package\n",
+   "withheld": "EA9wC2AAYABgAGALYAtgAGALYAtgAGAAYABgAGAAYABoCwgPAA8AAABAAEAAAAAAgQsBC//7f9uEjQSNAAAAAAAAgA0ADcANAA25/fn9ef37/Xvd/////////////////////////////////////////////w=="
+  },
+  {
+   "what": "uv, a table of its own",
+   "kind": "pyproject",
+   "above": "[project]\nname = \"app\"\nversion = \"1\"\ndependencies = [\"idna\", \"zz-new\"]\n\n",
+   "block": "[tool.uv.sources.zz-new]\neditable = true\npath = \".\"\n",
+   "withheld": "EA9wC2AAYABgAGALYAtgAGALYAtgAGAAYABgAGAAYABgC2ALYABgAGAAYABgAGgLCA/7/+v/6//r/+v/6//r/+v/6//r/+v/6//r/+v/6/9r/wAPAAAAAAAAgAsAC8ALAAs/+X/5/////w=="
+  },
+  {
+   "what": "uv, a folder below another",
+   "kind": "pyproject",
+   "above": "[project]\nname = \"app\"\nversion = \"1\"\ndependencies = [\"idna\", \"zz-new\"]\n\n",
+   "block": "[tool.uv.sources]\nzz-new = { path = \".\" }\nzz-two = { path = \"./\" }\n",
+   "withheld": "EA9wC2AAYABgAGALYAtgAGALYAtgAGAAYABgAGAAYABoCwgPAA8AAABAAEAAAAAAgQsBC//7f9v0jXStdAB0AHQA9A10LfQN9C15/fn9//3//f///////////////////////////////////////////////////////////////////////w=="
+  },
+  {
+   "what": "uv, a git address",
+   "kind": "pyproject",
+   "above": "[project]\nname = \"app\"\nversion = \"1\"\ndependencies = [\"idna\", \"zz-new\"]\n\n",
+   "block": "[tool.uv.sources]\nzz-new = { git = \"https://git.zz.invalid/a.git\" }\n",
+   "withheld": "EA9wC2AAYABgAGALYAtgAGALYAtgAGAAYABgAGAAYABoCwgPAA8AAABAAEAAAAAAgQsBC//7f9uEjQSNAAAAAIANAA3ADQANuf35/fn9+f35/fn9+f35/fn9+f35/fn9+f35/fn9+f35/fn9+f35/fn9+f35/fn9+f35/fn9+f15/fv9e93/////"
+  },
+  {
+   "what": "uv, a public git address",
+   "kind": "pyproject",
+   "above": "[project]\nname = \"app\"\nversion = \"1\"\ndependencies = [\"idna\", \"zz-new\"]\n\n",
+   "block": "[tool.uv.sources]\nzz-new = { git = \"https://github.com/a/b\" }\n",
+   "withheld": "EA9wC2AAYABgAGALYAtgAGALYAtgAGAAYABgAGAAYABoCwgPAA8AAABAAEAAAAAAgQsBC//7f9uEjQSNAAAAAIANAA3ADQANuf35/fn9+f35/fn9+f35/fn9+f35/fn9+f35/fn9+f35/fn9+f35/fn9+f15/fv9e93/////"
+  },
+  {
+   "what": "uv, a workspace member",
+   "kind": "pyproject",
+   "above": "[project]\nname = \"app\"\nversion = \"1\"\ndependencies = [\"idna\", \"zz-new\"]\n\n",
+   "block": "[tool.uv.sources]\nzz-new = { workspace = true }\n",
+   "withheld": "EA9wC2AAYABgAGALYAtgAGALYAtgAGAAYABgAGAAYABoCwgPAA8AAABAAEAAAAAAgQsBC//7f9v9/QSNAAAAAAAAAAAAAAAAAAAAAIANAA2ADQANAAAAAAAA++173f////8="
+  },
+  {
+   "what": "uv, a pin to an index",
+   "kind": "pyproject",
+   "above": "[project]\nname = \"app\"\nversion = \"1\"\ndependencies = [\"idna\", \"zz-new\"]\n\n",
+   "block": "[tool.uv.sources]\nzz-new = { index = \"corp\" }\n",
+   "withheld": "EA9wC2AAYABgAGALYAtgAGALYAtgAGAAYABgAGAAYABoCwgPAA8AAABAAEAAAAAAgQsBC//7/9v//X/NAAAAAAAAAACADQANwA0ADb/9//3//f/9f/3//f/9/////w=="
+  },
+  {
+   "what": "Poetry, a folder",
+   "kind": "pyproject",
+   "above": "[project]\nname = \"app\"\nversion = \"1\"\ndependencies = [\"idna\", \"zz-new\"]\n\n",
+   "block": "[tool.poetry.group.dev.dependencies]\nzz-new = { path = \".\", develop = true } # root\n",
+   "withheld": "EA9wC2AAYABgAGALYAtgAGAAYABgAGAAYAtgC2AAYABgAGAAYAv3u/e797t3u2ALYABgAGAAYABgAGAAYABgAGAAYABgAGgLCA8ADwAAAEAAQAAAAACACwALhAsEC4SNBI0AAAAAAACADQANwA0ADT/9f/3//f/9//3//f/9//3//f/9//3//f/9//3//f/9//3//f/9//3///////////////////////8="
+  },
+  {
+   "what": "Poetry, a file",
+   "kind": "pyproject",
+   "above": "[project]\nname = \"app\"\nversion = \"1\"\ndependencies = [\"idna\", \"zz-new\"]\n\n",
+   "block": "[tool.poetry.dependencies]\nzz-new = { file = \"vendor/zz\" }\n",
+   "withheld": "EA9wC2AAYABgAGALYAtgAGAAYABgAGAAYAtgC2AAYABgAGAAYABgAGAAYABgAGAAYABoCwgPAA8AAABAAEAAAAAAgAsAC4QLBAuEjQSNAAAAAAAAgA0ADcANAA2//f/9//3//f/9//3//f/9//1//f/9//3/////"
+  },
+  {
+   "what": "a git address among the dependencies",
+   "kind": "pyproject",
+   "above": "[project]\nname = \"app\"\nversion = \"1\"\n",
+   "block": "dependencies = [\n  \"idna\",\n  \"zz-new @ git+https://git.zz.invalid/a.git\",\n]\n",
+   "withheld": "v/+//7//v/+//7//v/+//7//v/+//7//v/+//7//v/+//7//v/8//7//v/+//7//P/+//7//v/+//z//AA8AAABAAEAAAAAAgA8AD4APgB+AUIBQgFCAUIBQgFCAUIBQAFC/8P///////////////////////////////////////////////////////3///////////////w=="
+  },
+  {
+   "what": "uv, an index",
+   "kind": "pyproject",
+   "above": "[project]\nname = \"app\"\nversion = \"1\"\ndependencies = [\"idna\", \"zz-new\"]\n\n",
+   "block": "[[tool.uv.index]]\nname = \"corp\"\nurl = \"https://pypi.zz.invalid/simple\"\n",
+   "withheld": "AA8AAGALYABgAGAAYAtgC2AAYAtgC2AAYABgAGAA4AuABAAP+//r/+v/6//r/+v/6//r//////////////9r/wAPAAAAAIALAAvACwALv/n/+f/5//n/+f/5//n/+f/5//n/+f/5//n/+f/5//n/+f/5//n/+f/5//n/+f/5//n/+f/5//n/+f/5f/n/////"
+  },
+  {
+   "what": "uv, index-url",
+   "kind": "pyproject",
+   "above": "[project]\nname = \"app\"\nversion = \"1\"\ndependencies = [\"idna\", \"zz-new\"]\n\n",
+   "block": "[tool.uv]\nindex-url = \"https://pypi.zz.invalid/simple\"\n",
+   "withheld": "EA9wC2AAYABgAGALYAtgAGgLCA8ADwAAAAAAAAAAAAAAAAAAAACBCwEL//t/2//5//n/+f/5//n/+f/5//n/+f/5//n/+f/5//n/+f/5//n/+f/5//n/+f/5//n/+f/5//n/+f/5//n/+X/5/////w=="
+  },
+  {
+   "what": "uv, find-links",
+   "kind": "pyproject",
+   "above": "[project]\nname = \"app\"\nversion = \"1\"\ndependencies = [\"idna\", \"zz-new\"]\n\n",
+   "block": "[tool.uv]\nfind-links = [\"./wheels\"]\n",
+   "withheld": "AA9gC2AAYABgAGALYAtgAGgLCA8ADwAAAAAAAAAAAAAAAAAAAAAAAIELAQv/+//bP/2//f/9//3//f/9//3//f/9f/3//f////8="
+  },
+  {
+   "what": "Poetry, a source",
+   "kind": "pyproject",
+   "above": "[project]\nname = \"app\"\nversion = \"1\"\ndependencies = [\"idna\", \"zz-new\"]\n\n",
+   "block": "[[tool.poetry.source]]\nname = \"corp\"\nurl = \"https://pypi.zz.invalid/simple\"\n",
+   "withheld": "AA8AAGALYABgAGAAYAtgC2AAYABgAGAAYABgC2ALYABgAGAAYABgAOALgAQAD/v/6//r/+v/6//r/+v/6///////////////a/8ADwAAAACACwALwAsAC7/5//n/+f/5//n/+f/5//n/+f/5//n/+f/5//n/+f/5//n/+f/5//n/+f/5//n/+f/5//n/+f/5//n/+X/5/////w=="
+  },
+  {
+   "what": "PDM, a source",
+   "kind": "pyproject",
+   "above": "[project]\nname = \"app\"\nversion = \"1\"\ndependencies = [\"idna\", \"zz-new\"]\n\n",
+   "block": "[[tool.pdm.source]]\nname = \"corp\"\nurl = \"https://pypi.zz.invalid/simple\"\n",
+   "withheld": "AA8AAGALYABgAGAAYAtgC2AAYABgC2ALYABgAGAAYABgAOALgAQAD/v/6//r/+v/6//r/+v/6///////////////a/8ADwAAAACACwALwAsAC7/5//n/+f/5//n/+f/5//n/+f/5//n/+f/5//n/+f/5//n/+f/5//n/+f/5//n/+f/5//n/+f/5//n/+X/5/////w=="
+  },
+  {
+   "what": "uv.toml, an index",
+   "kind": "uv.toml",
+   "above": "offline = false\n\n",
+   "block": "[[index]]\nurl = \"https://pypi.zz.invalid/simple\"\n",
+   "withheld": "AA8AAGALYABgAGAAYADgC4AEAA8ADwAAAACACwALwAsAC7/5//n/+f/5//n/+f/5//n/+f/5//n/+f/5//n/+f/5//n/+f/5//n/+f/5//n/+f/5//n/+f/5//n/+X/5/////w=="
+  },
+  {
+   "what": "uv.toml, no-index",
+   "kind": "uv.toml",
+   "above": "offline = false\n\n",
+   "block": "[pip]\nno-index = true\n",
+   "withheld": "+/94D2gEaAToD3//AA8AAAAAAAAAAAAAAAAAAIALAAuACwALAAAAAAAA/////w=="
+  },
+  {
+   "what": "Pipfile, a source",
+   "kind": "Pipfile",
+   "above": "[[source]]\nname = \"pypi\"\nurl = \"https://pypi.org/simple\"\n\n",
+   "block": "[[source]]\nname = \"corp\"\nurl = \"https://pypi.zz.invalid/simple\"\n",
+   "withheld": "a/8IAGgPaARoBGgEaARoBOgP//////v/6//r/+v/6//r/+v/6///////////////a/8ADwAAAACACwALwAsAC7/5//n/+f/5//n/+f/5//n/+f/5//n/+f/5//n/+f/5//n/+f/5//n/+f/5//n/+f/5//n/+f/5//n/+X/5/////w=="
+  },
+  {
+   "what": "bunfig.toml, the registry",
+   "kind": "bun",
+   "above": "[test]\ncoverage = true\n\n",
+   "block": "[install]\nregistry = \"https://npm.zz.invalid/\"\n",
+   "withheld": "AA8ACwAAAAAAAAAAAAAAAAALAA8ADwAAAAAAAAAAAAAAAAAAgAsAC8ALAAu/+f/5//n/+f/5//n/+f/5//n/+f/5//n/+f/5//n/+f/5//n/+f/5//n/+f/5f/n/////"
+  },
+  {
+   "what": "bunfig.toml, a scope",
+   "kind": "bun",
+   "above": "[test]\ncoverage = true\n\n",
+   "block": "[install.scopes]\n\"@zz\" = { url = \"https://npm.zz.invalid/\" }\n",
+   "withheld": "AA8ACwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAsADwAPgAAAAAAAAACACwALxAtEC4SJBIkAAAAAgAkACcAJAAm/+f/5//n/+f/5//n/+f/5//n/+f/5//n/+f/5//n/+f/5//n/+f/5//n/+f/5f/n//f/9/////w=="
+  },
+  {
+   "what": "uv, an explicit index",
+   "kind": "pyproject",
+   "above": "[project]\nname = \"app\"\nversion = \"1\"\ndependencies = [\"idna\", \"zz-new\"]\n\n",
+   "block": "[[tool.uv.index]]\nurl = \"https://pypi.zz.invalid/simple\"\nexplicit = true\n",
+   "withheld": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAJQA//D//////////////////3/0//R/9P/0////////AAAAAA=="
+  },
+  {
+   "what": "uv, a wheel index in pypi.org's place",
+   "kind": "pyproject",
+   "above": "[project]\nname = \"app\"\nversion = \"1\"\ndependencies = [\"idna\", \"zz-new\"]\n\n",
+   "block": "[[tool.uv.index]]\nurl = \"https://download.pytorch.org/whl/cpu\"\ndefault = true\n",
+   "withheld": "AA8AAGALYABgAGAAYAtgC2AAYAtgC2AAYABgAGAA4AuABAAPAA8AAAAAgAsAC8ALAAu/+f/5//n/+f/5//n/+f/5//n/+f/5//n/+f/5//n/+f/5//n/+f/5//n/+f/5//n/+f/5//n/+f/5//n/+f/5//n/+f/5//l/+Wv/AA8AAAAAAAAAAAAAAACACwALgAsACwAAAAAAAP////8="
+  },
+  {
+   "what": "uv, indexes in braces",
+   "kind": "pyproject",
+   "above": "[project]\nname = \"app\"\nversion = \"1\"\ndependencies = [\"idna\", \"zz-new\"]\n\n",
+   "block": "[tool.uv]\nindex = [{ url = \"https://pypi.zz.invalid/simple\", default = true }]\n",
+   "withheld": "EA9wC2AAYABgAGALYAtgAGgLCA8ADwAAAAAAAAAAgQsBC//7/9t//YSNBI0AAAAAgA0ADcANAA25/fn9+f35/fn9+f35/fn9+f35/fn9+f35/fn9+f35/fn9+f35/fn9+f35/fn9+f35/fn9+f35/fn9+f15/fv9+/373fv9+/37/fv9+/37/fv9+937/fvd+/37/fv9+/173f/9/////w=="
+  },
+  {
+   "what": "uv, an explicit index in braces",
+   "kind": "pyproject",
+   "above": "[project]\nname = \"app\"\nversion = \"1\"\ndependencies = [\"idna\", \"zz-new\"]\n\n",
+   "block": "[tool.uv]\nindex = [{ url = \"https://pypi.zz.invalid/simple\", explicit = true }]\n",
+   "withheld": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIIAe3D7UPv9+/37/fv9+/37/fv9e/D70Hvw+9D7/fv9+/0AEAAAAAAAAAAA"
+  },
+  {
+   "what": "uv, a second index for pip",
+   "kind": "pyproject",
+   "above": "[project]\nname = \"app\"\nversion = \"1\"\ndependencies = [\"idna\", \"zz-new\"]\n\n",
+   "block": "[tool.uv.pip]\nextra-index-url = [\"https://pypi.zz.invalid/simple\"]\n",
+   "withheld": "EA9wC2AAYABgAGALYAtgAGALYAtgAGAAaAsIDwAPAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAAIELAQv/+//bf/3//f/9//3//f/9//3//f/9//3//f/9//3//f/9//3//f/9//3//f/9//3//f/9//3//f/9//3//f/9//1//f/9/////w=="
+  },
+  {
+   "what": "uv, a pin to a public index",
+   "kind": "pyproject",
+   "above": "[project]\nname = \"app\"\nversion = \"1\"\ndependencies = [\"idna\", \"zz-new\"]\n\n",
+   "block": "[tool.uv.sources]\nzz-new = { index = \"main\" }\n[[tool.uv.index]]\nname = \"main\"\nurl = \"https://pypi.org/simple\"\n",
+   "withheld": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAAAAL/9//3//f/9P/0AAAAAgAD/8P//n/Sf/5//n/+f9J/0n/+f9J/0n/+f/5//n/8f9H/7//D/8P///////3/0//R/9P/0//////////+//5QA//D/////f/T/9H/0//Rf5n+vf69/r3+v/69//3///////////////////////7/fAAYABgAGAAYABgAGgAYAAAAA"
+  },
+  {
+   "what": "uv, a pin in a table of its own",
+   "kind": "pyproject",
+   "above": "[project]\nname = \"app\"\nversion = \"1\"\ndependencies = [\"idna\", \"zz-new\"]\n\n",
+   "block": "[tool.uv.sources.zz-new]\nindex = \"corp\"\n",
+   "withheld": "EA9wC2AAYABgAGALYAtgAGALYAtgAGAAYABgAGAAYABgC2ALYABgAGAAYABgAGgLCA8ADwAAAAAAAAAAgAsAC8ALAAu/+f/5//n/+X/5/////w=="
+  },
+  {
+   "what": "uv, an archive's address",
+   "kind": "pyproject",
+   "above": "[project]\nname = \"app\"\nversion = \"1\"\ndependencies = [\"idna\", \"zz-new\"]\n\n",
+   "block": "[tool.uv.sources]\nzz-new = { url = \"https://files.zz.invalid/a.whl\" }\n",
+   "withheld": "EA9wC2AAYABgAGALYAtgAGALYAtgAGAAYABgAGAAYABoCwgPAA8AAABAAEAAAAAAgQsBC//7f9uEjQSNAAAAAIANAA3ADQANuf35/fn9+f35/fn9+f35/fn9+f35/fn9+f35/fn9+f35/fn9+f35/fn9+f35/fn9+f35/fn9+f35/fn9ef37/Xvd/////w=="
+  },
+  {
+   "what": "Poetry, a pin",
+   "kind": "pyproject",
+   "above": "[project]\nname = \"app\"\nversion = \"1\"\ndependencies = [\"idna\", \"zz-new\"]\n\n",
+   "block": "[tool.poetry.dependencies]\nzz-new = { version = \"1\", source = \"corp\" }\n",
+   "withheld": "EA9wC2AAYABgAGALYAtgAGAAYABgAGAAYAtgC2AAYABgAGAAYABgAGAAYABgAGAAYABoCwgPAA8AAABAAEAAAAAAgAsAC4QLBAv//f/d//3//f/9//3//f/9//3/3f/9/93//f/9f/2EjQSNAAAAAAAAAAAAAIANAA3ADQANv/3//f/9//1//f/9//3/////"
+  },
+  {
+   "what": "Poetry, an explicit source",
+   "kind": "pyproject",
+   "above": "[project]\nname = \"app\"\nversion = \"1\"\ndependencies = [\"idna\", \"zz-new\"]\n\n",
+   "block": "[[tool.poetry.source]]\nurl = \"https://pypi.zz.invalid/simple\"\npriority = \"explicit\"\n",
+   "withheld": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACUAP/w//////////////////9/9P/0f/T/9P////////////////////+//wAAAAA="
+  },
+  {
+   "what": "Poetry, a wheel index beside pypi.org",
+   "kind": "pyproject",
+   "above": "[project]\nname = \"app\"\nversion = \"1\"\ndependencies = [\"idna\", \"zz-new\"]\n\n",
+   "block": "[[tool.poetry.source]]\nurl = \"https://download.pytorch.org/whl/cpu\"\npriority = \"supplemental\"\n",
+   "withheld": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAAAAAH+B/qX+pf6l/qf+pf/l/+f/5//n/+f/5//n/+f/5//n/+f/5//n/+f/5//n/+f/5//n/+f/5//m/2QAAAAAAAAAAAAAAAAAAAACUAP/w//////////////////9/9P/0f/T/9P///////////////////////////////7//AAAAAA=="
+  },
+  {
+   "what": "Poetry, the old word for it",
+   "kind": "pyproject",
+   "above": "[project]\nname = \"app\"\nversion = \"1\"\ndependencies = [\"idna\", \"zz-new\"]\n\n",
+   "block": "[[tool.poetry.source]]\nurl = \"https://download.pytorch.org/whl/cpu\"\nsecondary = true\n",
+   "withheld": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAAAAAH+B/qX+pf6l/qf+pf/l/+f/5//n/+f/5//n/+f/5//n/+f/5//n/+f/5//n/+f/5//n/+f/5//m/2QAAAAAAAAAAAAAAAAAAAACUAP/w/////////////////////3/0//R/9P/0////////AAAAAA=="
+  },
+  {
+   "what": "Pipfile, a wheel index first",
+   "kind": "Pipfile",
+   "above": "",
+   "block": "[[source]]\nurl = \"https://download.pytorch.org/whl/cpu\"\n[packages]\nzz-new = \"*\"\n",
+   "withheld": "AA8AAGALYABgAGAAYABgAOALgAQADwAPAAAAAIALAAvACwALv/n/+f/5//n/+f/5//n/+f/5//n/+f/5//n/+f/5//n/+f/5//n/+f/5//n/+f/5//n/+f/5//n/+f/5//n/+f/5//n/+f/5f/n/////////////////////////////////////////////////////////////////////"
+  },
+  {
+   "what": "bunfig.toml, the registry in braces",
+   "kind": "bun",
+   "above": "",
+   "block": "[install]\nregistry = { url = \"https://npm.zz.invalid/\" }\n",
+   "withheld": "AA8ACwAAAAAAAAAAAAAAAAALAA8ADwAAAAAAAAAAAAAAAAAAgAsAC8QLRAuEiQSJAAAAAIAJAAnACQAJv/n/+f/5//n/+f/5//n/+f/5//n/+f/5//n/+f/5//n/+f/5//n/+f/5//n/+X/5//3//f////8="
+  },
+  {
+   "what": "bunfig.toml, a scope's own table",
+   "kind": "bun",
+   "above": "",
+   "block": "[install.scopes.\"@zz\"]\nurl = \"https://npm.zz.invalid/\"\n",
+   "withheld": "AA8ACwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAACYAAAAAAAEAAd/sADwAPAAAAAIALAAvACwALv/n/+f/5//n/+f/5//n/+f/5//n/+f/5//n/+f/5//n/+f/5//n/+f/5//n/+X/5/////w=="
+  },
+  {
+   "what": "Pipfile names, a private source",
+   "kind": "Pipfile names",
+   "above": "[[source]]\nurl = \"https://pypi.zz.invalid/simple\"\nname = \"corp\"\n\n",
+   "block": "[packages]\nzz-new = \"*\"\nidna = \"*\"\n",
+   "withheld": "EA/3+/f79/v3+/f79/v3+/f7f/sIDwAPAAAAQABAAAAAAIELAQv/+//b//3//f//////////////////////////////////"
+  },
+  {
+   "what": "Pipfile names, a dot in the name",
+   "kind": "Pipfile names",
+   "above": "[[source]]\nurl = \"https://pypi.zz.invalid/simple\"\nname = \"corp\"\n\n",
+   "block": "[dev-packages]\nzz.new = \"*\"\n",
+   "withheld": "EA/3+/f79/v3+/f79/v3+/f79/v3+/f79/t/+wgPAA8AAABAAEAAAAAAgQsBC//7/9v//f/9/////w=="
+  },
+  {
+   "what": "Pipfile names, a pin to the second source",
+   "kind": "Pipfile names",
+   "above": "[[source]]\nname = \"pypi\"\nurl = \"https://pypi.org/simple\"\n\n[[source]]\nurl = \"https://pypi.zz.invalid/simple\"\nname = \"corp\"\n\n",
+   "block": "[packages]\nzz-new = {version = \"*\", index = \"corp\"}\n",
+   "withheld": "EA/3+/f79/v3+/f79/v3+/f7f/sIDwAPAAAAQABAAAAAAIELAQv/+//b//3//f/9//3//f/9//3//f/9//3//f/9//3//f/9//3//f/9//3//f/9//3//f/9//3//f/9//3//f/9/////w=="
+  },
+  {
+   "what": "Pipfile names, a pin to the public one",
+   "kind": "Pipfile names",
+   "above": "[[source]]\nname = \"pypi\"\nurl = \"https://pypi.org/simple\"\n\n[[source]]\nurl = \"https://pypi.zz.invalid/simple\"\nname = \"corp\"\n\n",
+   "block": "[packages]\nzz-new = {version = \"*\", index = \"pypi\"}\n",
+   "withheld": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEAAQB78PvQAAAAAAAAAAAAAAAAAAAAAAAgAAAAIAAAAACAAHtw+3D//f/9//3//X/w//B/8P/w//3//f/9//2//QAAAAAAAA=="
+  }
+ ]
+}

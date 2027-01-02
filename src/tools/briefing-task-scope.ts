@@ -24,6 +24,8 @@ import { compareVersions } from "../live/version-compare.js";
 import { quoteThirdParty } from "../untrusted-text.js";
 import { forbiddenKey } from "./briefing-confirm.js";
 import { FUNCTION_WORDS } from "./briefing-names.js";
+import { pushTo } from "../live/push-to.js";
+import { withoutEnd } from "../text-runs.js";
 
 /** A dependency the task names, with every installed copy. */
 export interface TaskPackage {
@@ -58,7 +60,7 @@ const VERSION_TOKEN = /^v?\d+(?:\.(?:\d+|x|\*))*(?:\.\d+)?(?:-[\w.]+)?$/i;
 
 /** Lowercased word-ish tokens, keeping package punctuation (@scope/name, a-b_c.d). */
 function tokenize(text: string): string[] {
-  return (text.match(/[@A-Za-z0-9][\w./@*-]*/g) ?? []).map((t) => t.replace(/[.,;:)]+$/, "").toLowerCase());
+  return (text.match(/[@A-Za-z0-9][\w./@*-]*/g) ?? []).map((t) => withoutEnd(t, ".,;:)").toLowerCase());
 }
 
 /**
@@ -133,7 +135,7 @@ export function detectTaskPackages(
   for (const dep of deps) {
     if (!dep.name) continue;
     // Round 18, N6: also by forbiddenKey's fold (one function): PEP 503's runs, crates' `-`/`_`, case.
-    for (const key of new Set([...nameKeys(dep), forbiddenKey(dep.name)])) byKey.set(key, [...(byKey.get(key) ?? []), dep]);
+    for (const key of new Set([...nameKeys(dep), forbiddenKey(dep.name)])) pushTo(byKey, key, dep);
   }
   /** The installed copies a task word names: by its own spelling, by the fold, or (Go) a package path under a module. */
   const lookup = (token: string): ResolvedDependency[] | undefined => {

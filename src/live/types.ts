@@ -77,6 +77,12 @@ export interface InstallDriftRecord {
   installedVersion: string;
   fix: InstallFixCommand;
   isDev: boolean;
+  /**
+   * The requirement package.json writes for it, when the lockfile's version does not meet it and the reinstall resolves
+   * it again (pnpm, Yarn, Bun; `npm ci` refuses such a lockfile): the reinstall then installs a release the lockfile does
+   * not hold (review A of the 2026-12-22 fix round).
+   */
+  resolvesAgainFor?: string;
 }
 
 /** A file one resolution group read its versions from. */

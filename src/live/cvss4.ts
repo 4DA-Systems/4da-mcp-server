@@ -160,10 +160,11 @@ function parseVector(vector: string): Record<string, string> | null {
     if (i <= 0) return null;
     const key = part.slice(0, i);
     const value = part.slice(i + 1);
-    if (!ALLOWED[key]?.includes(value) || key in out) return null;
+    // Own keys only: a metric named `constructor` in a record's vector threw out of the scan (review 9).
+    if (!Object.hasOwn(ALLOWED, key) || !ALLOWED[key].includes(value) || Object.hasOwn(out, key)) return null;
     out[key] = value;
   }
-  return BASE.every((k) => k in out) ? out : null;
+  return BASE.every((k) => Object.hasOwn(out, k)) ? out : null;
 }
 
 /** The effective value of a metric (the reference calculator's `m`). */

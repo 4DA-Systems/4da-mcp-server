@@ -15,9 +15,9 @@ import * as path from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
 
-import { hasWildcard, wildcardMatch } from "../live/glob-match.js";
-import { cargoWorkspaceManifests, expandMemberGlob } from "../live/private-configs.js";
-import { expandMember } from "../tools/upgrade-impact-features.js";
+import { MAX_READER_STEPS, MemberReading } from "../live/cargo-members.js";
+import { wildcardMatch } from "../live/glob-match.js";
+import { cargoWorkspaceManifests } from "../live/private-configs.js";
 
 const made: string[] = [];
 function tree(files: string[]): string {
@@ -51,12 +51,6 @@ describe("wildcardMatch", () => {
     expect(wildcardMatch(`${"?".repeat(201)}`, name)).toBe(true);
     expect(wildcardMatch(`${"?".repeat(202)}`, name)).toBe(false);
   });
-
-  it("hasWildcard sees `*` and `?` only", () => {
-    expect(hasWildcard("crates/*")).toBe(true);
-    expect(hasWildcard("tools/cl?")).toBe(true);
-    expect(hasWildcard("tools/[cli]")).toBe(false);
-  });
 });
 
 describe("Cargo workspace members", () => {
@@ -73,13 +67,13 @@ describe("Cargo workspace members", () => {
     const root = tree(["Cargo.toml", `${long}/Cargo.toml`, "crates/core/Cargo.toml"]);
     const stars = `${"*a".repeat(30)}*b`;
     expect(cargoWorkspaceManifests(root, `[workspace]\nmembers = ["${stars}", "crates/*"]\nexclude = ["${stars}"]\n`).map((f) => path.basename(path.dirname(f)))).toEqual(["core"]);
-    expect(expandMemberGlob(root, stars)).toEqual([]);
-    expect(expandMember(root, stars)).toEqual([]);
   });
 
   it("a pattern of many `**` does not walk the tree once per `**`", () => {
     const root = tree(["Cargo.toml", "a/b/c/Cargo.toml", "a/d/Cargo.toml"]);
-    const once = expandMemberGlob(root, "**").sort();
-    expect(expandMemberGlob(root, Array.from({ length: 200 }, () => "**").join("/")).sort()).toEqual(once);
+    const reading = () => new MemberReading(MAX_READER_STEPS, root);
+    const once = reading().expand(root, "**").sort();
+    expect(once.length).toBe(4);
+    expect(reading().expand(root, Array.from({ length: 200 }, () => "**").join("/")).sort()).toEqual(once);
   });
 });

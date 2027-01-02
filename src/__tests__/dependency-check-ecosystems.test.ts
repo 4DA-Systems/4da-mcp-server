@@ -4,7 +4,10 @@
  * ecosystem — offline, against responses recorded from the live registries
  * and OSV.dev on 2026-10-11 (fixtures/dependency-check/recorded/), plus small
  * synthetic modules for cases no stable real package shows (a retraction, a
- * yank, `+incompatible`).
+ * yank, `+incompatible`). The recorded advisory lists were kept without each
+ * record's `published`; it was read back from OSV.dev on 2026-12-21 (a record's
+ * publish time does not change) for the release-age hold, which names a fix only
+ * from a record published at most 7 days before it (v3.1).
  *
  * The OSV oracle tests are the point: for every recorded release, the
  * constraint check's "safe" set (computed locally from each advisory's
@@ -362,7 +365,7 @@ describe("Go", () => {
 
   // G7 g01 (2026-10-11): the only safe x/net releases were 1.8 and 2.8 days old and
   // every older v0 release had an advisory. "wait" left the agent nothing safe to write.
-  it("when every safe release on the line is inside the hold and every older one is vulnerable, the hold is waived", async () => {
+  it("when every safe release on the line is inside the hold and every older one is vulnerable, the release the records name as fixed is let through, and a later one waits naming it", async () => {
     const live = new LiveIntelligence(new Database(":memory:"));
     const atG7 = new Date("2026-10-11T13:21:36Z");
     const out = await executeDependencyCheck(
@@ -377,17 +380,24 @@ describe("Go", () => {
       live,
       { now: atG7 },
     );
+    // v0.60.0 is the release GO-2026-6603 and four more name as fixed; v0.61.0, a day younger, is above it and
+    // no record names it. Up to v3 both were let through ("at or above" a record's fix: review 6, R6-2).
     expect(out.results.map((r) => [r.to, r.verdict])).toEqual([
-      ["v0.61.0", "proceed"],
-      ["v0.61.0", "proceed"],
+      ["v0.61.0", "wait"],
+      ["v0.61.0", "wait"],
       ["v0.60.0", "proceed"],
     ]);
-    for (const r of out.results) {
+    const fix = signal(out.results[2], "release_age");
+    expect(fix.value).toMatchObject({ hold_waived: "no_settled_safe_release" });
+    expect(fix.evidence).toMatch(
+      /names it as a fixed release, and every other release on its line \(v0\) or below it that is past the hold \(\d+ of them\) is affected by an advisory of golang\.org\/x\/net whose record declares v0\.60\.0 clear \(v0\.60\.0 lies past a fixed release it names\), so no settled release on its line or below it can take its place/,
+    );
+    expect(fix.evidence).toMatch(/Tell the user this version is \d/);
+    for (const r of out.results.slice(0, 2)) {
       const age = signal(r, "release_age");
-      expect(age.effect).toBe("proceed");
-      expect(age.value).toMatchObject({ hold_waived: "no_settled_safe_release" });
-      expect(age.evidence).toMatch(/every release of v0 older than that has a known advisory/);
-      expect(age.evidence).toMatch(/Tell the user this version is \d/);
+      expect(age.effect).toBe("wait");
+      expect(age.evidence).toContain("The release an advisory record names as fixed is v0.60.0,");
+      expect(age.evidence).toContain("check v0.60.0 with dependency_check before writing it.");
     }
   });
 

@@ -26,11 +26,11 @@
  * command would change. Steps in other lockfiles stay.
  */
 
-import * as fs from "node:fs";
 import * as path from "node:path";
 import { dropOverrideCommands, overrideCommandsOf } from "./upgrade-plan-overrides.js";
 import { npmLockfileOf } from "./upgrade-planner-members.js";
 import { relativeDir } from "./vulnerability-scan-format.js";
+import { projectReadFileSync } from "../project-fs.js";
 
 /** How the reason this pass writes starts. */
 export const OLD_LOCKFILE_REASON = /^\S+ is an npm lockfile of version 1/;
@@ -48,7 +48,7 @@ interface Row {
 /** Whether an npm lockfile is version 1 (npm 6), which npm 7 and later rewrite on their first command. */
 export function isNpmLockfileV1(lockfile: string): boolean {
   try {
-    const head = fs.readFileSync(lockfile, "utf-8").slice(0, 400);
+    const head = projectReadFileSync(lockfile, "utf-8").slice(0, 400);
     const m = /"lockfileVersion"\s*:\s*(\d+)/.exec(head);
     return m !== null && m[1] === "1";
   } catch {
@@ -98,7 +98,7 @@ export async function judgeOldLockfiles(files: string[], peersOf: LockedPeersRea
   for (const file of files) {
     let lock: { dependencies?: Record<string, V1Entry> } | null = null;
     try {
-      lock = JSON.parse(fs.readFileSync(file, "utf-8")) as { dependencies?: Record<string, V1Entry> };
+      lock = JSON.parse(projectReadFileSync(file, "utf-8")) as { dependencies?: Record<string, V1Entry> };
     } catch {
       lock = null;
     }

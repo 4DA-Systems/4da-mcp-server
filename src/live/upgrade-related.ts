@@ -22,6 +22,7 @@ import { ANOTHER_PACKAGE, namesAnotherPackage } from "./document-name.js";
 import { goModOfAnotherModule } from "./go-releases.js";
 import { CRATES_USER_AGENT, getRegistryIndex, isPrerelease, isValidPackageName, sameUpgradeName, versionOrder, type RegistryIndex, type UpgradeEcosystem, type UpgradeNet } from "./upgrade-sources.js";
 import { normalizePypiName } from "./upgrade-pypi.js";
+import { betweenAll } from "../text-runs.js";
 
 const CACHE_SOURCE = "upgrade-impact";
 /** A published release's dependency list never changes. */
@@ -103,12 +104,11 @@ async function goRequirements(net: UpgradeNet, module: string, version: string):
     const text = (await res.text()).slice(0, 256 * 1024);
     if (goModOfAnotherModule(module, text)) throw new Error("Go module proxy answered with the go.mod of another module");
     const out: Requirement[] = [];
-    const block = /^require\s*\(([\s\S]*?)^\)/gm;
     const lines: string[] = [];
-    for (const m of text.matchAll(block)) pushAll(lines, m[1].split("\n"));
+    for (const block of betweenAll(text, /^require\s*\(/gm, /^\)/gm)) pushAll(lines, block.split("\n"));
     for (const m of text.matchAll(/^require\s+([^\s(]+\s+\S+)/gm)) lines.push(m[1]);
     for (const line of lines) {
-      const m = /^\s*([^\s/]+\.[^\s]+)\s+(v\d[^\s]*)/.exec(line);
+      const m = /^\s*([^\s/][^\s/.]*\.[^\s]+)\s+(v\d[^\s]*)/.exec(line);
       if (m && isValidPackageName(m[1], "Go") && !/\/\/\s*indirect/.test(line)) out.push({ name: m[1], spec: m[2] });
     }
     return out;

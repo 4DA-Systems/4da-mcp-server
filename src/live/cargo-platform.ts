@@ -42,11 +42,18 @@
  */
 import { spawn, type ChildProcess } from "node:child_process";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import { withinCallBudget } from "../call-budget.js";
 import { serverDataDir } from "../db.js";
+import { cargoTreeMode } from "../env-flags.js";
+import { pathReach } from "../path-reach.js";
 import { shutdownSignal } from "../shutdown.js";
+import { cargoPathProblem } from "./cargo-paths.js";
 import { fileSignature } from "./file-signature.js";
+import { projectExists, projectRealpathNative } from "../project-fs.js";
+import { homeAtOrBelow, isInside, realThroughExisting, type RealPath } from "../repository-top.js";
+import { readRuleFile } from "./text-file.js";
 
 /** Rust target triple for the current host, or null for a platform we do not map. */
 export function hostTriple(): string | null {
@@ -125,12 +132,236 @@ export function _setCargoTreeWaitForTests(ms: number | null): void {
   cargoTreeMs = ms ?? DEFAULT_CARGO_TREE_MS;
 }
 
-/** The program run as cargo; replaced in tests by a stand-in child process (never by configuration). */
-let cargoCommand: { file: string; prefix: string[] } = { file: "cargo", prefix: [] };
+/** The stand-in child process tests run in cargo's place (never set by configuration); null: cargo itself, found by findCargo. */
+let cargoCommand: { file: string; prefix: string[] } | null = null;
 
 /** Tests only: run `file prefix... <cargo tree args>` instead of cargo; null restores cargo. */
 export function _setCargoCommandForTests(command: { file: string; prefix: string[] } | null): void {
-  cargoCommand = command ?? { file: "cargo", prefix: [] };
+  cargoCommand = command;
+}
+
+/** Tests only: the platform whose default decides whether cargo is started (cargoTreeOff); null restores the host's. */
+let cargoHostForTests: NodeJS.Platform | null = null;
+export function _setCargoTreeHostForTests(platform: NodeJS.Platform | null): void {
+  cargoHostForTests = platform;
+}
+
+/** What the scan says of a Cargo.lock on Windows when FOURDA_CARGO_TREE is not set. */
+export const CARGO_TREE_OFF_ON_WINDOWS =
+  "`cargo tree` was not run: on Windows the platform filter is off unless FOURDA_CARGO_TREE=on is set in this server's environment. " +
+  "cargo opens the paths a repository's manifests and lockfile name, and on Windows a path on another machine signs in to it with your credentials. " +
+  "This server judges those paths before it starts cargo, and independent reviews of that judging kept finding one more path, so cargo is started only where you say so: set it for repositories you trust";
+
+/**
+ * Why cargo is not started for any workspace, or null when it may be (FOURDA_CARGO_TREE, env-flags.ts cargoTreeMode).
+ *
+ * Off on Windows unless turned on (6.7.3). The platform filter starts a program, cargo, on a repository's manifests,
+ * and cargo opens the paths they name: on Windows a path on another machine is an SMB sign-in with the user's
+ * credentials. cargo-paths.ts judges every such path first, and seven independent reviews in a row each found a path
+ * it had not judged (the last, on 2026-12-27, eight). A list of what another program opens is never known to be
+ * whole, so the default no longer rests on it. What it costs, measured on two real Tauri workspaces on Windows that
+ * day: 11 vulnerable packages counted where the filter leaves 10, and 12 where it leaves 10; the answer says that it
+ * is not platform-filtered, and why. Elsewhere a path never signs in anywhere, and the filter stays on.
+ */
+export function cargoTreeOff(env: NodeJS.ProcessEnv = process.env): string | null {
+  const mode = cargoTreeMode(env);
+  if (mode === "off") return "`cargo tree` was not run: FOURDA_CARGO_TREE turns the platform filter off in this server's environment";
+  if (mode === "default" && (cargoHostForTests ?? process.platform) === "win32") return CARGO_TREE_OFF_ON_WINDOWS;
+  return null;
+}
+
+/**
+ * The names under which `env` holds the variable programs are looked up on. Windows reads `PATH` in any case, and
+ * Node gives it under the name it was set with (`Path`); every other system reads `PATH` as written, and a variable
+ * named `Path` there is another variable (review of 2026-12-27, MINOR 8: folded on every system, `Path=/nonexistent`
+ * beside a good `PATH` read as "cargo could not be started" on Linux).
+ */
+export function pathVariableNames(env: NodeJS.ProcessEnv, platform: NodeJS.Platform = process.platform): string[] {
+  return platform === "win32" ? Object.keys(env).filter((key) => key.toUpperCase() === "PATH") : env.PATH !== undefined ? ["PATH"] : [];
+}
+
+/**
+ * The environment cargo is started with: the server's own, its target folder, and one `PATH`, the folders cargo
+ * itself was taken from (`searchPath`; null: a test's stand-in, whose PATH is left as it is).
+ */
+export function cargoChildEnv(base: NodeJS.ProcessEnv, targetDir: string, searchPath: string | null, platform: NodeJS.Platform = process.platform): NodeJS.ProcessEnv {
+  const childEnv: NodeJS.ProcessEnv = { ...base, CARGO_TARGET_DIR: targetDir };
+  if (searchPath === null) return childEnv;
+  for (const name of pathVariableNames(childEnv, platform)) delete childEnv[name];
+  childEnv.PATH = searchPath;
+  return childEnv;
+}
+
+/** A path with its links resolved, or null. The home folder is compared by its text and by this: reached through a link it is the user's own all the same. */
+const realOf: RealPath = (file) => {
+  try {
+    return projectRealpathNative(file);
+  } catch {
+    return null;
+  }
+};
+
+/** The home folder cargo and rustup take. */
+const homeOf = (env: NodeJS.ProcessEnv, p: typeof path.posix): string => (p === path.win32 ? env.USERPROFILE : env.HOME)?.trim() || os.homedir();
+
+/** What the rule on where cargo runs asks of the disk; a parameter, so that each layout has a test on every system. */
+export interface PlaceDisk {
+  real: RealPath;
+  exists: (file: string) => boolean;
+  /** The text of a `.git` that is a file; null for a folder, or one that is not read. */
+  text: (file: string) => string | null;
+}
+const DISK: PlaceDisk = {
+  real: realOf,
+  exists: projectExists,
+  text: (file) => {
+    const got = readRuleFile(file, { bytes: 4_096, words: "is too long" });
+    return got.state === "read" ? got.text : null;
+  },
+};
+
+/**
+ * The main checkout of the repository a `.git` FILE in `folder` leads into, by its text alone: `/r` for a submodule's
+ * `../.git/modules/sub` and for a linked worktree's `/r/.git/worktrees/w`. Null for a folder, a repository kept
+ * elsewhere (`/srv/x.git`), or a path that is not on this machine.
+ */
+function mainCheckout(folder: string, p: typeof path.posix, disk: PlaceDisk, platform: NodeJS.Platform): string | null {
+  const said = /^gitdir:[ \t]*(.+?)\s*$/m.exec(disk.text(p.join(folder, ".git")) ?? "")?.[1];
+  if (said === undefined || pathReach(said, { platform }).kind !== "local") return null;
+  for (let at = p.resolve(folder, said), up = p.dirname(at); up !== at; at = up, up = p.dirname(at)) if (p.basename(at).toLowerCase() === ".git") return up;
+  return null;
+}
+
+const RUNS_A_PROGRAM = "a `.cargo/config.toml` or a `rust-toolchain.toml` there can name a program that cargo runs";
+const HOME_OUTSIDE = `and ${RUNS_A_PROGRAM}: set HOME (on Windows USERPROFILE) for this server to a folder outside the repository to have it run`;
+/** Why cargo is not started where the project is the home folder. */
+export const CARGO_HOME_IS_PROJECT = `\`cargo tree\` was not run: this project is your home folder, so the home folder may be the repository itself (\`HOME=/app\` in a container), ${HOME_OUTSIDE}`;
+/** Why, where the home folder is below the project (`HOME=$PWD/.home`). */
+export const CARGO_HOME_IN_PROJECT = `\`cargo tree\` was not run: your home folder is inside this project, ${HOME_OUTSIDE}`;
+/** Why, where the project is part of the repository the home folder is kept in: a folder of it, a submodule, a linked worktree. */
+export const CARGO_PROJECT_IN_HOME = `\`cargo tree\` was not run: this project is part of the repository your home folder is kept in, so the home folder may be the repository itself (\`HOME=/app\` in a container), ${HOME_OUTSIDE}`;
+/** The folders looked at from a project up for the repository around it. */
+export const MAX_REPOSITORY_FOLDERS = 128;
+/** Why, where that many folders did not reach the top: what is above them is not known. */
+export const CARGO_REPOSITORY_NOT_KNOWN = `\`cargo tree\` was not run: this project lies more than ${MAX_REPOSITORY_FOLDERS} folders deep, more than this server looks through for the repository around it, so whether the folder cargo would run in is inside that repository is not known, and ${RUNS_A_PROGRAM}`;
+/** Why cargo is not started where a folder it takes its configuration or its programs from is in the repository. */
+export const cargoPlaceInside = (what: string, variable: string): string =>
+  `\`cargo tree\` was not run: ${what} is inside the repository around this project, and ${RUNS_A_PROGRAM}: set ${variable} for this server to a folder outside the repository to have it run`;
+
+/**
+ * `file` as it is written and as it really is, through what of it exists: cargo asks where it runs with links resolved. A
+ * Windows short name (`C:\Users\RUNNER~1`, how a temp folder is often written) is another spelling in the same way.
+ */
+const forms = (file: string, p: typeof path.posix, real: RealPath): string[] => [file, realThroughExisting(file, p, real) ?? file];
+
+/**
+ * The repositories around the project in `dir`: its own folder, each folder from it up that holds a `.git`, and the main
+ * checkout such a `.git` leads into when it is a file (a submodule, a linked worktree). Or why cargo is not started
+ * whatever they are: the home folder may be the repository, where nothing tells its files from the user's, or the search
+ * did not reach the top. A home kept in git is not around a project with a repository of its own; a repository around the
+ * home is, however many the project is in (`HOME=/r/.home` and a clone in `/r/svc`: review F6 of 2026-12-28).
+ */
+function repositoriesAround(dir: string, home: string, p: typeof path.posix, disk: PlaceDisk, platform: NodeJS.Platform): Set<string> | { why: string } {
+  const { real } = disk;
+  const at = p.resolve(dir);
+  const isHome = (folder: string) => homeAtOrBelow(folder, home, p, real) && homeAtOrBelow(home, folder, p, real);
+  if (homeAtOrBelow(at, home, p, real)) return { why: isHome(at) ? CARGO_HOME_IS_PROJECT : CARGO_HOME_IN_PROJECT };
+  const around = new Set<string>();
+  for (const start of new Set(forms(at, p, real))) {
+    around.add(start);
+    let own = false;
+    let folder = start;
+    for (let level = 0; ; level++) {
+      if (level >= MAX_REPOSITORY_FOLDERS) return { why: CARGO_REPOSITORY_NOT_KNOWN };
+      if (disk.exists(p.join(folder, ".git"))) {
+        const main = mainCheckout(folder, p, disk, platform);
+        if ((!own && isHome(folder)) || (main !== null && isHome(main))) return { why: CARGO_PROJECT_IN_HOME };
+        if (!isHome(folder)) around.add(folder);
+        // As it really is too: a worktree's `.git` may name the main checkout through a link (review G5 of 2026-12-28).
+        if (main !== null) for (const form of forms(main, p, real)) around.add(form);
+        own = true;
+      }
+      const up = p.dirname(folder);
+      if (up === folder) break;
+      folder = up;
+    }
+  }
+  return around;
+}
+
+/**
+ * Why cargo is not started for the workspace at `dir` because of where it would run, or null.
+ *
+ * cargo takes its configuration from the folder it runs in and every folder above it, and from CARGO_HOME; rustup looks
+ * for `rust-toolchain.toml` the same way, and takes the toolchain from RUSTUP_HOME. This server runs it in its own data
+ * folder, which is below the home: with `HOME=/app`, the repository in `/app` and the project in `/app/svc`, the
+ * repository's own `/app/.cargo/config.toml` was above it, and the program its `[build] rustc` names was run (review E1
+ * of 2026-12-27; in 6.7.2 too). So cargo is not started where the home may be the repository, nor where one of those
+ * folders is inside a repository around the project, nor where that is not known (repositoriesAround). A repository that holds no `.git` (an image
+ * built from a copy) cannot be told: CHANGELOG.md, known limits.
+ */
+export function cargoPlaceProblem(dir: string, env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform, cwd: string = cargoTreeInvocation(dir).cwd, disk: PlaceDisk = DISK): string | null {
+  const p = platform === "win32" ? path.win32 : path.posix;
+  const home = homeOf(env, p);
+  const around = repositoriesAround(dir, home, p, disk, platform);
+  if ("why" in around) return around.why;
+  const places: Array<[string, string, string]> = [
+    [cwd, "the folder it would run in (in this server's data folder)", "FOURDA_MCP_HOME"],
+    [p.resolve(cwd, env.CARGO_HOME?.trim() || p.join(home, ".cargo")), "CARGO_HOME", "CARGO_HOME"],
+    [p.resolve(cwd, env.RUSTUP_HOME?.trim() || p.join(home, ".rustup")), "RUSTUP_HOME", "RUSTUP_HOME"],
+  ];
+  for (const [folder, what, variable] of places) if (forms(folder, p, disk.real).some((form) => [...around].some((top) => isInside(form, top, p)))) return cargoPlaceInside(what, variable);
+  return null;
+}
+
+/**
+ * The cargo to start for the workspace at `dir`, by its absolute path, with the PATH its own children get; or why none
+ * is started.
+ *
+ * cargo was started by name, on the PATH this server inherited. Started through npx in a project folder, that PATH
+ * begins with the PROJECT's `node_modules/.bin` and every parent's (npm puts them there for the package's command),
+ * so a repository holding `node_modules/.bin/cargo(.exe)` beside a Cargo.lock had its own program run by the first
+ * vulnerability_scan, past every judged manifest (review of 2026-12-27, B3; in 6.7.2 too). cargo is now taken only
+ * from a PATH folder that is absolute, local, holds no `node_modules` part, and is in no repository around the
+ * workspace; the child's own PATH is those folders, so what cargo starts by name (rustc) comes from them too.
+ * None is taken where cargo would read the repository's own configuration (cargoPlaceProblem), which is also where the home
+ * folder may be the repository and its `bin/cargo` the repository's (review C1 of 2026-12-27, M5).
+ * On Windows only `cargo.exe` is taken (rustup installs it; a `.cmd` cannot be started without a shell).
+ */
+export function findCargo(dir: string, env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): { file: string; searchPath: string } | { why: string } {
+  const p = platform === "win32" ? path.win32 : path.posix;
+  const place = cargoPlaceProblem(dir, env, platform);
+  if (place !== null) return { why: place };
+  // By the PATH folder's text alone, against a repository's as written and as it really is: resolving every one of them would
+  // wait on a mapped drive that is gone. One in a third spelling (a short name, a link of its own) is not known for the
+  // repository's (CHANGELOG.md, known limits).
+  const repositories = repositoriesAround(dir, homeOf(env, p), p, DISK, platform);
+  const around = "why" in repositories ? [] : [...repositories];
+  const kept: string[] = [];
+  let refused: string | null = null;
+  const raw = env[pathVariableNames(env, platform)[0] ?? "PATH"] ?? "";
+  for (const entry of raw.split(p.delimiter)) {
+    const folder = entry.trim().replace(/^"(.*)"$/, "$1");
+    if (!folder) continue;
+    if (!p.isAbsolute(folder) || around.some((top) => isInside(folder, top, p)) || folder.toLowerCase().split(/[\\/]+/).includes("node_modules") || pathReach(folder, { platform, env }).kind !== "local") {
+      refused ??= folder;
+      continue;
+    }
+    kept.push(folder);
+  }
+  const name = platform === "win32" ? "cargo.exe" : "cargo";
+  for (const folder of kept) {
+    const file = p.join(folder, name);
+    try {
+      // The user's own PATH folders, each absolute and local: looked at as any program lookup would.
+      if (!fs.statSync(file).isFile()) continue;
+      if (platform !== "win32") fs.accessSync(file, fs.constants.X_OK);
+      return { file, searchPath: kept.join(p.delimiter) };
+    } catch {
+      // Not there, or not a program this user may run.
+    }
+  }
+  return { why: refused === null ? "cargo could not be started (is it installed and on PATH?)" : `cargo could not be started: none is in a PATH folder this server takes a program from (a folder that is relative, inside the project, a \`node_modules\` folder or on another machine, such as ${JSON.stringify(refused.slice(0, 120))}, is passed over, so that a repository's own file is never run as cargo)` };
 }
 
 /** The last cargo child started, kept so tests can wait on its exit instead of on a fixed delay. */
@@ -168,7 +399,7 @@ export function activeCratesForHost(dir: string): Set<string> | null {
     cache.set(key, { signature, crates: null, why: `this host's Rust target is not one this server maps (${process.platform}/${process.arch})` });
     return null;
   }
-  if (!fs.existsSync(path.join(key, "Cargo.toml"))) {
+  if (!projectExists(path.join(key, "Cargo.toml"))) {
     cache.set(key, { signature, crates: null, why: "there is no Cargo.toml beside this Cargo.lock, so cargo cannot resolve it" });
     return null;
   }
@@ -186,6 +417,9 @@ function retryDue(memo: { failedAt?: number }): boolean {
  * why (said in the scan's and the plan's `platform_filter`), and when cargo will be asked again.
  */
 export function cargoPlatformStatus(dir: string): { filtered: true } | { filtered: false; why: string; retryAt?: number } {
+  // Not started at all: said as that, with no time to ask again (nothing changes until the setting does).
+  const off = cargoTreeOff();
+  if (off !== null) return { filtered: false, why: off };
   const key = path.resolve(dir);
   const signature = signatureOf(key);
   const memo = cache.get(key);
@@ -208,6 +442,8 @@ export function cargoPlatformStatus(dir: string): { filtered: true } | { filtere
  * limit, or when the reason does not pass (no Cargo.toml, a host this server does not map).
  */
 export function cargoPlatformRecheckDue(dir: string): boolean {
+  // Never started: a resolution made again learns nothing.
+  if (cargoTreeOff() !== null) return false;
   const key = path.resolve(dir);
   const signature = signatureOf(key);
   const memo = cache.get(key);
@@ -225,6 +461,9 @@ export interface PlatformFilterReport {
   note: string;
 }
 
+/** The lockfiles `not_filtered` names; the note counts the rest. */
+const MAX_NOT_FILTERED = 10;
+
 export function platformFilterReport(lockfiles: string[], relative: (file: string) => string): PlatformFilterReport | null {
   const cargo = [...new Set(lockfiles.filter((f) => path.basename(f) === "Cargo.lock").map((f) => path.resolve(f)))];
   if (cargo.length === 0) return null;
@@ -239,10 +478,13 @@ export function platformFilterReport(lockfiles: string[], relative: (file: strin
   return {
     host,
     applied: missed.length === cargo.length ? "none" : "partly",
-    not_filtered: missed,
+    not_filtered: missed.slice(0, MAX_NOT_FILTERED),
     note:
       `NOT platform-filtered for ${missed.length} of ${cargo.length} Cargo.lock file${cargo.length === 1 ? "" : "s"}: every crate in ${missed.length === 1 ? "it" : "them"} counts as built on ${host ?? "this host"}, so advisories on crates this host never builds are counted with the rest, and a later call that can run \`cargo tree\` may list fewer. ` +
-      "Each entry says why; once cargo can resolve the lockfile offline (`cargo fetch` downloads its crates), call again.",
+      (missed.every((m) => cargoTreeOff() !== null && m.why === cargoTreeOff())
+        ? "Each entry says why."
+        : "Each entry says why; once cargo can resolve the lockfile offline (`cargo fetch` downloads its crates), call again.") +
+      (missed.length > MAX_NOT_FILTERED ? ` The first ${MAX_NOT_FILTERED} are listed, and ${missed.length - MAX_NOT_FILTERED} more are not: ask with project_path for one of them.` : ""),
   };
 }
 
@@ -265,7 +507,7 @@ export async function resolveActiveCratesForHost(dir: string, timeoutMs = 30_000
   const signature = signatureOf(key);
   const memo = cache.get(key);
   if (memo !== undefined && memo.signature === signature && !retryDue(memo)) return memo.crates;
-  if (!hostTriple() || !fs.existsSync(path.join(key, "Cargo.toml"))) return activeCratesForHost(key);
+  if (!hostTriple() || !projectExists(path.join(key, "Cargo.toml"))) return activeCratesForHost(key);
   ask(key, signature, timeoutMs);
   await activeCratesInFlight(key);
   return cache.get(key)?.signature === signature ? cache.get(key)!.crates : null;
@@ -278,6 +520,8 @@ export async function resolveActiveCratesForHost(dir: string, timeoutMs = 30_000
  * Cargo.toml changes. Nothing is started during shutdown, or inside a call with no budget left.
  */
 function ask(key: string, signature: string, boundMs?: number): void {
+  // Before anything is read for it: cargo is not started here at all (cargoTreeOff says why to the scan).
+  if (cargoTreeOff() !== null) return;
   if (inFlight.get(key)?.signature === signature) return;
   if (shutdownSignal.aborted) return;
   // A cargo that had to be killed at its bound is most likely waiting for a package-cache lock that
@@ -287,6 +531,20 @@ function ask(key: string, signature: string, boundMs?: number): void {
   if (boundMs === undefined && Date.now() - gaveUpAt < GIVE_UP_PAUSE_MS) return;
   const waitMs = boundMs ?? withinCallBudget(cargoTreeWaitMs(), CALL_RESERVE_MS);
   if (waitMs <= 0) return;
+  // Where cargo would read the repository's own configuration it is not started (cargoPlaceProblem says why to the scan).
+  const place = cargoPlaceProblem(key);
+  if (place !== null) {
+    cache.set(key, { signature, crates: null, why: place });
+    return;
+  }
+  // Audit 2026-12-22, S3: cargo opens every manifest the workspace names on its own (a path dependency on
+  // `//host/share/x` made it connect to that host over SMB). Every path it would open is judged first
+  // (cargo-paths.ts); when one is refused cargo is not started, and the scan says why it is not platform-filtered.
+  const refused = cargoPathProblem(key);
+  if (refused !== null) {
+    cache.set(key, { signature, crates: null, why: `\`cargo tree\` was not run: ${refused}` });
+    return;
+  }
   const done: Promise<void> = runCargoTree(key, waitMs).then(({ out: raw, timedOut, why }) => {
     if (timedOut) gaveUpAt = Date.now();
     // A run for files that have changed since (a newer run started) leaves the memo to that one.
@@ -320,10 +578,17 @@ function runCargoTree(dir: string, waitMs: number): Promise<{ out: string | null
     let child: ChildProcess;
     try {
       const { args, cwd, targetDir } = cargoTreeInvocation(dir);
+      // cargo by its absolute path from a folder a repository does not own, never by name (findCargo).
+      const found = cargoCommand ? null : findCargo(dir);
+      if (found && "why" in found) {
+        resolve({ out: null, timedOut: false, why: found.why });
+        return;
+      }
+      const childEnv = cargoChildEnv(process.env, targetDir, found ? found.searchPath : null);
       fs.mkdirSync(cwd, { recursive: true });
-      child = spawn(cargoCommand.file, [...cargoCommand.prefix, ...args], {
+      child = spawn(found ? found.file : cargoCommand!.file, [...(cargoCommand?.prefix ?? []), ...args], {
         cwd,
-        env: { ...process.env, CARGO_TARGET_DIR: targetDir },
+        env: childEnv,
         stdio: ["ignore", "pipe", "ignore"],
         windowsHide: true,
       });

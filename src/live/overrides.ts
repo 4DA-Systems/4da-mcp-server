@@ -21,11 +21,12 @@
  * override.
  */
 
-import * as fs from "node:fs";
 import * as path from "node:path";
 import { callMemo } from "../call-budget.js";
 import { readTextFile } from "./text-file.js";
+import { lastLineEndIn } from "../text-runs.js";
 import type { LockfileFormat } from "./lockfile-parents.js";
+import { projectExists } from "../project-fs.js";
 
 export interface ProjectOverride {
   /** The forced spec, as written ("^6.16.0", "6.16.1"). */
@@ -69,6 +70,22 @@ export function manifestOverride(manifest: unknown, name: string, format: Lockfi
   return null;
 }
 
+/**
+ * A value of a YAML line without the comment after it: a `#` with a blank before it, and the blanks before that. A line
+ * end left inside the line (a lone carriage return) ends no comment, so a `#` before one starts none.
+ *
+ * Read by position, once. It was `.replace(/\s+#.*$/, "")`, tried from every blank of a run: an entry of
+ * pnpm-workspace.yaml's `overrides:` with 80,000 blanks in it held the server for 6.7 s (the sweep of long lines,
+ * 2026-12-28; in 6.7.2 too).
+ */
+export function withoutComment(text: string): string {
+  const lastLineEnd = lastLineEndIn(text);
+  for (let at = text.indexOf("#", lastLineEnd + 1); at >= 0; at = text.indexOf("#", at + 1)) {
+    if (at > 0 && /\s/.test(text[at - 1])) return text.slice(0, at).trimEnd();
+  }
+  return text;
+}
+
 /** `overrides:` of a pnpm-workspace.yaml (pnpm 9.5+ / 10 keep their settings there): the plain entry for `name`. */
 export function workspaceYamlOverride(content: string, name: string): string | null {
   let inside = false;
@@ -85,7 +102,7 @@ export function workspaceYamlOverride(content: string, name: string): string | n
     const unquote = (text: string) => text.trim().replace(/^(['"])(.*)\1$/, "$2");
     const key = unquote(line.slice(0, colon));
     if (key !== name && key !== `**/${name}`) continue;
-    const spec = unquote(line.slice(colon + 2).replace(/\s+#.*$/, ""));
+    const spec = unquote(withoutComment(line.slice(colon + 2)));
     if (spec && !spec.startsWith("$")) return spec;
   }
   return null;
@@ -111,7 +128,7 @@ function readProjectOverride(dir: string, name: string, format: LockfileFormat):
   if (format === "pnpm") {
     try {
       const file = path.join(dir, "pnpm-workspace.yaml");
-      if (fs.existsSync(file)) {
+      if (projectExists(file)) {
         const spec = workspaceYamlOverride(readTextFile(file), name);
         if (spec) return { spec, where: `"overrides" in pnpm-workspace.yaml` };
       }
@@ -185,7 +202,7 @@ export function allOverrideSpecs(manifest: unknown, workspaceYaml: string | null
       if (colon < 0) continue;
       const unquote = (text: string) => text.trim().replace(/^(['"])(.*)\1$/, "$2");
       const name = overrideKeyName(unquote(line.slice(0, colon)), "pnpm");
-      const spec = unquote(line.slice(colon + 2).replace(/\s+#.*$/, ""));
+      const spec = unquote(withoutComment(line.slice(colon + 2)));
       if (name && spec && !spec.startsWith("$")) out.push({ name, spec, where: `"overrides" in pnpm-workspace.yaml` });
     }
   }

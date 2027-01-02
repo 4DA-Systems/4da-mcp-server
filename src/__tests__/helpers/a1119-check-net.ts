@@ -98,17 +98,25 @@ export function affects(v: OsvVulnerability, ecosystem: string, name: string, ve
   return false;
 }
 
+/**
+ * When a fixture record was published, unless a test says: after every fixture release, so the
+ * release-age hold reads it as published around its fix (dependency-check-hold.ts L1 names a fix only
+ * from a record published at most 7 days before it). A test of a record's age sets `published`.
+ */
+export const RECORD_PUBLISHED = "2099-01-01T00:00:00Z";
+
 /** One advisory record: affected from `introduced` (default "0") up to `fixed` (never fixed when null). */
 export function advisory(
   id: string,
   ecosystem: string,
   name: string,
   fixed: string | null,
-  opts: { severity?: string; introduced?: string; summary?: string; aliases?: string[]; extra?: Partial<OsvVulnerability> } = {},
+  opts: { severity?: string; introduced?: string; summary?: string; aliases?: string[]; published?: string | null; extra?: Partial<OsvVulnerability> } = {},
 ): OsvVulnerability {
   return {
     id,
     aliases: opts.aliases ?? [],
+    ...(opts.published === null ? {} : { published: opts.published ?? RECORD_PUBLISHED }),
     summary: opts.summary ?? `${name} advisory ${id}`,
     database_specific: { severity: opts.severity ?? "MODERATE" },
     affected: [

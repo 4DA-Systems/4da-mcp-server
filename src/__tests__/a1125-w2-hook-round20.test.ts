@@ -26,7 +26,7 @@ const run = (command: string, cwd = s.project, tool = "Bash") => s.run({ session
 const at = (minutesAgo: number) => new Date(Date.now() - minutesAgo * 60_000).toISOString();
 /** Ledger lines with their own times (s.ledger stamps them now). */
 function lines(entries: Array<Record<string, string>>): void {
-  writeFileSync(join(s.home, "check-ledger.jsonl"), entries.map((e) => JSON.stringify({ sv: "6.7.2", t: at(1), ...e })).join("\n") + "\n");
+  writeFileSync(join(s.home, "check-ledger.jsonl"), entries.map((e) => JSON.stringify({ sv: "6.7.3", t: at(1), ...e })).join("\n") + "\n");
 }
 
 describe("Q1: a verdict for one reading never releases another", () => {
@@ -100,7 +100,7 @@ describe("Q1: a verdict for one reading never releases another", () => {
 
 describe("Q2: a verdict for latest is honoured for 1 hour", () => {
   const LATEST = (minutes: number) => ({ t: at(minutes), ecosystem: "npm", package: "ms", version: "2.1.3", requested: "latest", verdict: "proceed", reason: "ok" });
-  const write = (e: Record<string, string>) => writeFileSync(join(s.home, "check-ledger.jsonl"), JSON.stringify({ sv: "6.7.2", ...e }) + "\n");
+  const write = (e: Record<string, string>) => writeFileSync(join(s.home, "check-ledger.jsonl"), JSON.stringify({ sv: "6.7.3", ...e }) + "\n");
   it("59 minutes old: a name alone goes ahead", () => {
     write(LATEST(59));
     expect(run("npm install ms").decision).toBe("allow");
@@ -115,18 +115,39 @@ describe("Q2: a verdict for latest is honoured for 1 hour", () => {
     write(LATEST(61));
     expect(s.write(`${s.project}/package.json`, JSON.stringify({ dependencies: { ms: "*" } })).decision).toBe("deny");
   });
-  it("an exact version and a bounded range keep 24 hours", () => {
+  // Cloud review 2026-12-22, H1: a range admits a release published after its answer, as `latest` does. An answer
+  // recorded for `*` or `>=2.0.0` counted for 24 hours (the same question spelled `latest`: one), and 23 hours after a
+  // proceed for `^2.1.0`, `npm install ms@^2.1.0` went ahead and took whatever was published since.
+  const withRanges = (minutes: number) =>
     writeFileSync(
       join(s.home, "check-ledger.jsonl"),
       [
         { t: at(23 * 60), ecosystem: "npm", package: "ms", version: "2.1.3", verdict: "proceed" },
-        { t: at(23 * 60), ecosystem: "npm", package: "ms", version: "2.1.3", requested: "^2.1.0", verdict: "proceed" },
+        ...["^2.1.0", "*", ">=2.0.0", "2.x"].map((requested) => ({ t: at(minutes), ecosystem: "npm", package: "ms", version: "2.1.3", requested, verdict: "proceed" })),
       ]
-        .map((e) => JSON.stringify({ sv: "6.7.2", ...e }))
+        .map((e) => JSON.stringify({ sv: "6.7.3", ...e }))
         .join("\n") + "\n",
     );
+  const RANGE_COMMANDS = ["npm install ms@^2.1.0", "npm install 'ms@*'", "npm install 'ms@>=2.0.0'", "npm install ms@2.x"];
+  it("an exact version keeps 24 hours", () => {
+    withRanges(61);
     expect(run("npm install ms@2.1.3").decision).toBe("allow");
-    expect(run("npm install ms@^2.1.0").decision).toBe("allow");
+  });
+  for (const command of RANGE_COMMANDS) {
+    it(`a range's verdict is honoured for 1 hour, bounded or not: ${command}`, () => {
+      withRanges(59);
+      expect(run(command).decision).toBe("allow");
+      withRanges(61);
+      const r = run(command);
+      expect(r.decision).toBe("deny");
+      expect(r.text).toContain("the verdict for this range is older than 1 hour");
+    });
+  }
+  it("a range written into package.json: the same hour", () => {
+    withRanges(59);
+    expect(s.write(`${s.project}/package.json`, JSON.stringify({ dependencies: { ms: "^2.1.0" } })).decision).toBe("allow");
+    withRanges(61);
+    expect(s.write(`${s.project}/package.json`, JSON.stringify({ dependencies: { ms: "^2.1.0" } })).decision).toBe("deny");
   });
 });
 
@@ -174,22 +195,22 @@ describe("Q3: a private record applies in its own project; a listed name everywh
       "pyproject [[tool.uv.index]] default = true on %s: PyPI is not private",
       (url) => {
         writeFileSync(join(dir, "pyproject.toml"), `[project]\nname = "p"\nversion = "0.1.0"\ndependencies = ["requests==2.19.0"]\n\n[[tool.uv.index]]\nname = "m"\nurl = "${url}"\ndefault = true\n`);
-        const rules = new PrivatePackageRules([dir], env);
+        const rules = PrivatePackageRules.read([dir], env);
         expect(rules.registryConfigured("PyPI", dir)).toBe(false);
       },
     );
     it("an index the server does not know stays private", () => {
       writeFileSync(join(dir, "pyproject.toml"), `[project]\nname = "p"\nversion = "0.1.0"\n\n[[tool.uv.index]]\nname = "m"\nurl = "https://pypi.acme.example.org/simple"\ndefault = true\n`);
-      expect(new PrivatePackageRules([dir], env).registryConfigured("PyPI", dir)).toBe(true);
+      expect(PrivatePackageRules.read([dir], env).registryConfigured("PyPI", dir)).toBe(true);
     });
     it.each(["sparse+https://mirrors.ustc.edu.cn/crates.io-index/", "sparse+https://rsproxy.cn/index/", "https://mirrors.tuna.tsinghua.edu.cn/git/crates.io-index.git"])("Cargo replace-with %s: crates.io is not private", (url) => {
       mkdirSync(join(dir, ".cargo"), { recursive: true });
       writeFileSync(join(dir, ".cargo", "config.toml"), `[source.crates-io]\nreplace-with = "m"\n\n[source.m]\nregistry = "${url}"\n`);
       writeFileSync(join(dir, "Cargo.toml"), '[package]\nname = "p"\nversion = "0.1.0"\n');
-      expect(new PrivatePackageRules([dir], env).registryConfigured("crates.io", dir)).toBe(false);
+      expect(PrivatePackageRules.read([dir], env).registryConfigured("crates.io", dir)).toBe(false);
     });
     it.each(["https://goproxy.cn", "https://goproxy.io,direct", "https://mirrors.aliyun.com/goproxy/"])("GOPROXY=%s: Go is not private", (proxy) => {
-      expect(new PrivatePackageRules([dir], { ...env, GOPROXY: proxy }).registryConfigured("Go", dir)).toBe(false);
+      expect(PrivatePackageRules.read([dir], { ...env, GOPROXY: proxy }).registryConfigured("Go", dir)).toBe(false);
     });
   });
 });

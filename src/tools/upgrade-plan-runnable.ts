@@ -16,12 +16,14 @@
  * Also the operator of an npm declaration, to write a holder's upgrade the way the project does.
  */
 
-import * as fs from "node:fs";
 import * as path from "node:path";
 import { pushAll } from "../array-utils.js";
 import type { FixPathSources } from "../live/fix-paths.js";
 import { npmDeclared } from "../live/fix-paths.js";
+import { cargoMemberDirs } from "../live/cargo-members.js";
 import { wildcardMatch } from "../live/glob-match.js";
+import { projectFileStat } from "../live/text-file.js";
+import { existsBelow } from "../path-links.js";
 import { expandWorkspaces, memberNamesOf, pnpmYamlList } from "../live/js-manifests.js";
 import { normalizePythonName } from "../live/lockfile-parsers-pygo.js";
 import { tomlHeader, tomlKeyValue, tomlLines, tomlStrings } from "../live/private-hosts.js";
@@ -33,6 +35,8 @@ import type { ResolvedDependency, VulnerabilityEntry, VulnerabilityScanResult } 
 import { isShellSafeDir, unsafeDirWords } from "../live/shell-safe.js";
 import { compareVersions } from "../live/version-compare.js";
 import { overrideCommandsOf, recordOverrideCommands } from "./upgrade-plan-overrides.js";
+import { projectReadFileSync, projectReaddirSync } from "../project-fs.js";
+import { between, withoutEnd } from "../text-runs.js";
 
 /** "^" or "~" when `dir`/package.json declares `name` with that operator on a plain version, "" for an exact pin; null otherwise. */
 export function declaredNpmOperator(root: string, dir: string, name: string): string | null {
@@ -46,7 +50,9 @@ export function declaredNpmOperator(root: string, dir: string, name: string): st
 
 function readText(file: string): string | null {
   try {
-    return fs.readFileSync(file, "utf-8");
+    // Judged first (audit 2026-12-22): a folder or file link to a network path or a device is not followed.
+    projectFileStat(file);
+    return projectReadFileSync(file, "utf-8");
   } catch {
     return null;
   }
@@ -68,15 +74,14 @@ function tomlTableStrings(content: string, table: string, key: string): string[]
   return out;
 }
 
-/** Directories under `root` that `patterns` name, relative with "/", each holding `file` (segment globs: `*`, `?`, `**` bounded). */
+/** uv's workspace members (Cargo's are cargo-members.ts's): directories under `root` that `patterns` name, relative with "/", each holding `file` (segment globs: `*`, `?`, `**` bounded). */
 function memberDirs(root: string, patterns: string[], exclude: string[], file: string): string[] {
   const found = new Set<string>();
   let listed = 0;
   const children = (rel: string): string[] => {
     if (++listed > 2_000) return [];
     try {
-      return fs
-        .readdirSync(path.join(root, rel), { withFileTypes: true })
+      return projectReaddirSync(path.join(root, rel), { withFileTypes: true })
         .filter((d) => d.isDirectory() && !d.name.startsWith(".") && d.name !== "node_modules" && d.name !== "target")
         .map((d) => d.name);
     } catch {
@@ -85,7 +90,7 @@ function memberDirs(root: string, patterns: string[], exclude: string[], file: s
   };
   const walk = (rel: string, segments: string[], at: number, depth: number): void => {
     if (at === segments.length) {
-      if (rel !== "" && fs.existsSync(path.join(root, rel, file))) found.add(rel);
+      if (rel !== "" && existsBelow(path.join(root, rel, file), root)) found.add(rel);
       return;
     }
     const segment = segments[at];
@@ -95,16 +100,16 @@ function memberDirs(root: string, patterns: string[], exclude: string[], file: s
       if (depth < 4) for (const name of children(rel)) walk(join(name), segments, at, depth + 1);
     } else if (/[*?]/.test(segment)) {
       for (const name of children(rel)) if (wildcardMatch(segment, name)) walk(join(name), segments, at + 1, depth);
-    } else if (segment !== ".." && fs.existsSync(path.join(root, join(segment)))) {
+    } else if (segment !== ".." && existsBelow(path.join(root, join(segment)), root)) {
       walk(join(segment), segments, at + 1, depth);
     }
   };
   for (const p of patterns) {
-    const segments = p.replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+$/, "").split("/").filter((s) => s !== "" && s !== ".");
+    const segments = withoutEnd(p.replace(/\\/g, "/").replace(/^\.\//, ""), "/").split("/").filter((s) => s !== "" && s !== ".");
     if (segments.length > 0) walk("", segments, 0, 0);
   }
   const excluded = (rel: string) => exclude.some((e) => {
-    const ex = e.replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+$/, "").split("/");
+    const ex = withoutEnd(e.replace(/\\/g, "/").replace(/^\.\//, ""), "/").split("/");
     const have = rel.split("/");
     return ex.length <= have.length && ex.every((seg, i) => wildcardMatch(seg, have[i]));
   });
@@ -126,7 +131,7 @@ export function uvWorkspaces(projectRoot: string): UvWorkspace[] {
   const candidates = ["."];
   const list = (dir: string) => {
     try {
-      return fs.readdirSync(path.join(projectRoot, dir), { withFileTypes: true }).filter((d) => d.isDirectory() && !d.name.startsWith(".") && d.name !== "node_modules").map((d) => (dir === "." ? d.name : `${dir}/${d.name}`));
+      return projectReaddirSync(path.join(projectRoot, dir), { withFileTypes: true }).filter((d) => d.isDirectory() && !d.name.startsWith(".") && d.name !== "node_modules").map((d) => (dir === "." ? d.name : `${dir}/${d.name}`));
     } catch {
       return [];
     }
@@ -171,9 +176,14 @@ export function workspaceOwnNames(projectRoot: string, uv: UvWorkspace[]): Map<s
   if (patterns.length > 0) for (const n of memberNamesOf(projectRoot, expandWorkspaces(projectRoot, patterns).dirs).names) add("npm", n);
   const cargo = readText(path.join(projectRoot, "Cargo.toml"));
   if (cargo !== null && /^\[workspace\]\s*$/m.test(cargo)) {
-    const members = memberDirs(projectRoot, tomlTableStrings(cargo, "workspace", "members"), tomlTableStrings(cargo, "workspace", "exclude"), "Cargo.toml");
-    for (const d of [".", ...members]) {
-      const own = readText(path.join(projectRoot, d, "Cargo.toml"));
+    let members: string[] = [];
+    try {
+      members = cargoMemberDirs(projectRoot, cargo);
+    } catch {
+      // Not known (cargo-members.ts): the members' own names are not told apart, as when their manifests cannot be read.
+    }
+    for (const d of [projectRoot, ...members]) {
+      const own = readText(path.join(d, "Cargo.toml"));
       const name = own === null ? null : (tomlTableStrings(own, "package", "name")[0] ?? null);
       if (name) add("crates.io", name);
     }
@@ -201,7 +211,7 @@ export interface RunnableRow {
 /** The PyPI rows' commands named in a uv workspace member's directory: dropped (the root's command moves the one lockfile uv uses); each stale lockfile named. */
 export function withUvWorkspaceLocks(rows: RunnableRow[], projectRoot: string, uv: UvWorkspace[]): string[] {
   const memberOf = new Map<string, UvWorkspace>();
-  for (const w of uv) if (fs.existsSync(path.join(projectRoot, w.root, "uv.lock"))) for (const m of w.members) if (fs.existsSync(path.join(projectRoot, m, "uv.lock"))) memberOf.set(m, w);
+  for (const w of uv) if (existsBelow(path.join(projectRoot, w.root, "uv.lock"), projectRoot)) for (const m of w.members) if (existsBelow(path.join(projectRoot, m, "uv.lock"), projectRoot)) memberOf.set(m, w);
   if (memberOf.size === 0) return [];
   const stale = new Set<string>();
   const lockOf = (dir: string) => `${dir}/uv.lock`;
@@ -262,7 +272,7 @@ export function withoutOwnPackageUpgrades(rows: RunnableRow[], own: Map<string, 
   }
 }
 
-const UV_PIN = /^uv lock --upgrade-package (\S+)==(\S+)$/;
+const UV_PIN = /^uv lock --upgrade-package ([^\s=]+)==(\S+)$/;
 
 /** The project's declared Python support beside `dir`: uv.lock's `requires-python`, else pyproject.toml's `[project] requires-python`. */
 function projectPython(dir: string): { spec: string; from: string } | null {
@@ -328,7 +338,7 @@ function uvOwnPackages(dir: string): Map<string, string | null> {
   for (const block of lock.split(/^\[\[package\]\]\s*$/m).slice(1)) {
     const body = block.split(/^\[(?!\[package\]\])/m)[0];
     const name = /^name\s*=\s*"([^"]+)"/m.exec(body)?.[1];
-    const source = /^source\s*=\s*\{([^}]*)\}/m.exec(body)?.[1] ?? "";
+    const source = between(body, /^source\s*=\s*\{/m, /\}/g) ?? "";
     if (!name || !/\b(?:editable|virtual)\s*=/.test(source)) continue;
     out.set(normalizePythonName(name), /^version\s*=\s*"([^"]+)"/m.exec(body)?.[1] ?? null);
   }
@@ -419,11 +429,11 @@ export async function withoutSelfRequiringTargets(rows: RunnableRow[], projectRo
 export function pythonMarkerHolds(marker: string, python: string): boolean | null {
   const text = marker.trim();
   if (text === "") return true;
-  const ors = text.split(/\s+or\s+/);
+  const ors = text.split(/(?<!\s)\s+or\s+/);
   let any = false;
   for (const or of ors) {
     let all = true;
-    for (const clause of or.split(/\s+and\s+/)) {
+    for (const clause of or.split(/(?<!\s)\s+and\s+/)) {
       const m = /^\(?\s*python(?:_full)?_version\s*(<=|>=|==|!=|<|>|~=)\s*["']([0-9.*]+)["']\s*\)?$/.exec(clause.trim());
       if (!m) return null;
       const admits = pythonSpecAdmits(`${m[1]}${m[2]}`, python);
@@ -597,21 +607,47 @@ function lineOf(v: string): string | null {
 }
 
 /** Every version a Yarn classic yarn.lock holds of `name` (alias entries left out); null for a Berry lockfile or one that cannot be read. */
-function yarnClassicVersions(lockfile: string, name: string): string[] | null {
+/**
+ * A Yarn classic yarn.lock read once (P4, D3: read again for every row, it took 140 to 470 ms of formik's last
+ * half second, call after call, until the call ran out of its time): per package name its versions, null where
+ * an entry names none; and every header spec that is an `npm:` alias. Null for a Berry lockfile or one that
+ * does not read.
+ */
+export interface YarnClassicIndex {
+  versions: Map<string, Set<string> | null>;
+  aliasSpecs: string[];
+}
+export function yarnClassicIndex(lockfile: string): YarnClassicIndex | null {
   const content = readText(lockfile);
   if (content === null || /^__metadata:/m.test(content)) return null;
-  const out = new Set<string>();
+  const versions = new Map<string, Set<string> | null>();
+  const aliasSpecs: string[] = [];
   for (const block of content.split(/\r?\n(?=\S)/)) {
     const first = block.split(/\r?\n/, 1)[0] ?? "";
     if (first.startsWith("#") || !first.trimEnd().endsWith(":")) continue;
     const specs = yarnHeaderSpecs(first);
-    if (specs.some((s) => s.startsWith(`${name}@npm:`) || /@npm:/.test(s.slice(name.length + 1)))) return null;
-    if (!specs.some((s) => s.startsWith(`${name}@`))) continue;
+    for (const spec of specs) if (spec.includes("@npm:")) aliasSpecs.push(spec);
+    const names = new Set(specs.flatMap((spec) => {
+      const at = spec.indexOf("@", spec.startsWith("@") ? 1 : 0);
+      return at > 0 ? [spec.slice(0, at)] : [];
+    }));
+    if (names.size === 0) continue;
     const v = yarnBlockVersion(block);
-    if (!v) return null;
-    out.add(v);
+    for (const n of names) {
+      if (versions.get(n) === null) continue;
+      if (!v) versions.set(n, null);
+      else versions.set(n, (versions.get(n) ?? new Set<string>()).add(v));
+    }
   }
-  return [...out];
+  return { versions, aliasSpecs };
+}
+
+/** Every version a Yarn classic lockfile holds of `name`; null where the lockfile aliases it, or an entry of it names no version. */
+export function yarnClassicVersions(index: YarnClassicIndex | null, name: string): string[] | null {
+  if (index === null) return null;
+  if (index.aliasSpecs.some((s) => s.startsWith(`${name}@npm:`) || /@npm:/.test(s.slice(name.length + 1)))) return null;
+  const held = index.versions.get(name);
+  return held === null ? null : [...(held ?? [])];
 }
 
 const YARN_DELETE = /^delete every yarn\.lock entry that resolves to /;
@@ -650,6 +686,9 @@ function resolutionRelease(r: RunnableRow, rows: RunnableRow[], line: string | n
 }
 
 export function withYarnClassicResolutions(rows: Array<RunnableRow & { action: string }>, projectRoot: string): void {
+  // Each yarn.lock is read once for all the rows.
+  const indexes = new Map<string, YarnClassicIndex | null>();
+  const indexOf = (lockfile: string) => (indexes.has(lockfile) ? indexes.get(lockfile)! : indexes.set(lockfile, yarnClassicIndex(lockfile)).get(lockfile)!);
   for (const r of rows) {
     if (r.ecosystem !== "npm" || !r.currentVersion || !r.targetVersion) continue;
     if (r.action !== "lockfile_refresh" && r.action !== "upgrade_direct" && r.action !== "upgrade_parent") continue;
@@ -663,7 +702,7 @@ export function withYarnClassicResolutions(rows: Array<RunnableRow & { action: s
     const line = lineOf(r.targetVersion);
     const pin = resolutionRelease(r, rows, line);
     const ok = dirs.every((d) => {
-      const held = yarnClassicVersions(path.join(path.resolve(projectRoot, d), "yarn.lock"), r.package);
+      const held = yarnClassicVersions(indexOf(path.join(path.resolve(projectRoot, d), "yarn.lock")), r.package);
       return held !== null && held.length > 0 && line !== null && held.every((v) => lineOf(v) === line && compareVersions(v, pin, "npm") <= 0);
     });
     if (!ok) continue;

@@ -23,6 +23,14 @@
  * compile (assessment 2026-12-01, track D), for a module the server no longer
  * loaded. A dependency that brings one back fails here, in CI's install smoke
  * and bundle jobs, with its name.
+ *
+ * The installed tree is the tested tree (6.7.3): every package installed beside the server is one
+ * its package.json names, at exactly that version, and each one it names is installed. npm resolves
+ * a published package's ranges on the user's machine at install time, so with caret ranges a fresh
+ * install on 2026-12-19 took three releases 1.1 days old that no run of the suite had seen. Every
+ * production dependency is an exact version now, the ones other dependencies bring included
+ * (scripts/check-repo.mjs, gate 9); a dependency that starts to bring a package this list does not
+ * hold, or a second copy at another version, fails here with its name.
  */
 import { spawn, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
@@ -117,6 +125,31 @@ function installedTree(nodeModules) {
     );
   }
   console.log(`installed tree: ${packages.length} package folders, no install script, no native binary`);
+
+  // The installed tree is the tested tree: the server's own dependencies, each at its exact version, and nothing else.
+  const own = JSON.parse(fs.readFileSync(path.join(pkgDir, "package.json"), "utf8"));
+  const pinned = own.dependencies ?? {};
+  const seen = new Map();
+  const strays = [];
+  for (const dir of packages) {
+    if (path.resolve(dir) === path.resolve(pkgDir)) continue;
+    let manifest;
+    try {
+      manifest = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8"));
+    } catch {
+      continue;
+    }
+    if (typeof manifest.name !== "string" || typeof manifest.version !== "string") continue;
+    const where = path.relative(nodeModules, dir).replaceAll("\\", "/");
+    if (pinned[manifest.name] === undefined) strays.push(`${manifest.name}@${manifest.version} (${where}) is not a dependency package.json names`);
+    else if (pinned[manifest.name] !== manifest.version) strays.push(`${manifest.name}@${manifest.version} (${where}) is not the ${pinned[manifest.name]} package.json names`);
+    seen.set(manifest.name, manifest.version);
+  }
+  for (const name of Object.keys(pinned)) if (!seen.has(name)) strays.push(`${name}@${pinned[name]} is named by package.json and was not installed`);
+  if (strays.length > 0) {
+    fail(`the installed tree is not the tree this release was tested with (package.json "dependencies", each an exact version): ${strays.join("; ")}. Name every package of the production tree there, at the version the lockfile resolves.`);
+  }
+  console.log(`installed tree: the ${seen.size} packages package.json names, each at its exact version, and no other`);
 }
 
 if (!bundle) {

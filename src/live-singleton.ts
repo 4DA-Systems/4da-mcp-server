@@ -6,7 +6,7 @@
  */
 
 import type { LiveIntelligence } from "./live/index.js";
-import { registerPrivateNames, unregisterPrivateNames } from "./live/private-guard.js";
+import { registerPrivateNames, SERVER_SOURCE_KEY, unregisterPrivateNames } from "./live/private-guard.js";
 
 let instance: LiveIntelligence | null = null;
 
@@ -14,7 +14,8 @@ let instance: LiveIntelligence | null = null;
 export function setLiveIntelligence(li: LiveIntelligence): void {
   if (instance && instance !== li) unregisterPrivateNames(instance);
   instance = li;
-  registerPrivateNames(li, "server");
+  // The server's project: its name-level rules apply to requests made for other projects too (private-guard.ts serverWhy).
+  registerPrivateNames(li, SERVER_SOURCE_KEY);
 }
 
 /** No server live layer (tests that set one restore the state they found). */

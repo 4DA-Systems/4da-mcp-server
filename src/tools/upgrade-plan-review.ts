@@ -23,7 +23,9 @@
  */
 
 import { callBudgetMs, remainingCallBudgetMs, secondsText } from "../call-budget.js";
+import { ensureRegistryClock } from "../live/clock-check.js";
 import { commandHold, gateEcosystemOf, packagesToTime, readReleaseTimes, type RefreshTarget, type ReleaseAgeHold, type ReleasesReader, type ReleaseTimes, type TimesOf } from "../live/release-age.js";
+import { stepNumbers } from "./plan-row-limit.js";
 import type { PlanCommand, RunOrderStep } from "./upgrade-plan-sequence.js";
 
 // ---------------------------------------------------------------------------
@@ -110,15 +112,18 @@ export type PartialWhy = "budget" | "settling" | null;
  * from what the previous call of this same plan left (starship v1.0.0: two rows a stage's own lookup
  * timeout left NOT DETERMINED in the second call were checked by the third). A set that did not
  * change between two calls is not time: it is never called partial again, so asking again always
- * ends (at most one call more than needed).
+ * ends (at most one call more than needed). `remember` false: a first look that leaves the previous call's set
+ * as it is (the planner looks once before the passes that read its major steps, and decides after them).
  */
-export function decidePartial(key: string, rows: Array<Pick<ReviewRow, "ecosystem" | "package" | "currentVersion" | "action" | "risk" | "reasons">>, watch: BudgetWatch): { why: PartialWhy; notChecked: number } {
+export function decidePartial(key: string, rows: Array<Pick<ReviewRow, "ecosystem" | "package" | "currentVersion" | "action" | "risk" | "reasons">>, watch: BudgetWatch, remember = true): { why: PartialWhy; notChecked: number } {
   const notChecked = rows.filter(rowNotChecked);
   const timed = notChecked.filter((r) => r.reasons.some((x) => TIME_WORDS.test(x)) || r.action === "not_determined").map((r) => `${r.ecosystem}:${r.package}@${r.currentVersion ?? ""}`).sort().join("\n");
   const before = MEMORY.get(key);
-  MEMORY.delete(key);
-  MEMORY.set(key, timed);
-  while (MEMORY.size > MEMORY_MAX) MEMORY.delete(MEMORY.keys().next().value!);
+  if (remember) {
+    MEMORY.delete(key);
+    MEMORY.set(key, timed);
+    while (MEMORY.size > MEMORY_MAX) MEMORY.delete(MEMORY.keys().next().value!);
+  }
   if (notChecked.length === 0) return { why: null, notChecked: 0 };
   if (watch.ranOut()) return { why: "budget", notChecked: notChecked.length };
   if (timed !== "" && timed !== before) return { why: "settling", notChecked: notChecked.length };
@@ -170,8 +175,13 @@ export async function runOrderReleaseAgeHolds<R extends ReviewRow>(
   const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
   const targetsAmong = (served: R[]) => (name: string): RefreshTarget[] =>
     served.filter((r) => same(r.package, name) && r.currentVersion && r.targetVersion).map((r) => ({ from: r.currentVersion!, to: r.targetVersion! }));
-  const wanted = packagesToTime(root, runOrder.map((s) => ({ dir: s.dir, run: s.run })), targetsAmong(gated)).filter((p) => !known(p.ecosystem, p.name));
+  // The packages a gate applies to (a gate is set where their command runs), and of them those whose publish times the rows did not read.
+  const timed = packagesToTime(root, runOrder.map((s) => ({ dir: s.dir, run: s.run })), targetsAmong(gated));
+  const wanted = timed.filter((p) => !known(p.ecosystem, p.name));
   const more: Map<string, ReleaseTimes> = read && wanted.length > 0 ? await readReleaseTimes(wanted, read, Date.now() + budgetMs) : new Map();
+  // A gate is judged against this host's clock. The rows' holds asked for the registries' time when no
+  // reading stood (withReleaseAgeHolds); a gate that applies only to a merged step is judged here alone.
+  if (read && timed.length > 0) await ensureRegistryClock(timed.map((p) => p.ecosystem), budgetMs);
   for (const s of runOrder) {
     const eco = gateEcosystemOf(s.run);
     if (!eco) continue;
@@ -194,19 +204,23 @@ export function releaseAgeSentence(holds: PlanHolds): string | null {
     const clears = held.map(([, h]) => h.clears_at).filter((c): c is string => c !== null).sort();
     const when = clears.length === 0 ? "until the gate's setting is moved (an absolute cutoff)" : one ? `before ${latestWords(clears[0])}` : `before the time each names (the last ${latestWords(clears[clears.length - 1])})`;
     parts.push(
-      `${held.length} run_order step${one ? "" : "s"} (${andList(held.map(([n]) => String(n)))}) install${one ? "s" : ""} a release younger than this project's own release-age gate (release_age on the step): run now, ${one ? "it does" : "they do"} not install ${one ? "it" : "them"} ${when}; release_age.exception is the line that lets ${one ? "that release" : "each release"} through now`,
+      `${held.length} run_order step${one ? "" : "s"} (${stepNumbers(held.map(([n]) => n))}) install${one ? "s" : ""} a release younger than this project's own release-age gate (release_age on the step): run now, ${one ? "it does" : "they do"} not install ${one ? "it" : "them"} ${when}; release_age.exception is the line that lets ${one ? "that release" : "each release"} through now`,
     );
   }
   if (unknown.length > 0) {
     const one = unknown.length === 1;
-    parts.push(`${unknown.length} run_order step${one ? "" : "s"} (${andList(unknown.map(([n]) => String(n)))}) run${one ? "s" : ""} under this project's release-age gate and when ${one ? "its" : "their"} release was published could not be read: whether the gate holds ${one ? "it" : "them"} back is NOT CHECKED (release_age on the step)`);
+    parts.push(`${unknown.length} run_order step${one ? "" : "s"} (${stepNumbers(unknown.map(([n]) => n))}) run${one ? "s" : ""} under this project's release-age gate and when ${one ? "its" : "their"} release was published could not be read: whether the gate holds ${one ? "it" : "them"} back is NOT CHECKED (release_age on the step)`);
   }
   if (clock.length > 0) {
     const one = clock.length === 1;
     const ways = [...new Set(clock.map(([, h]) => h.host_clock))];
+    // A clock no registry answer could check (live/clock-check.ts) is said as that, never as a clock that is off.
+    const unverified = ways.length === 1 && ways[0] === "unverified";
     const off = ways.length === 1 ? `${ways[0] === "ahead" ? "ahead of" : "behind"} the registries'` : "off against the registries'";
     parts.push(
-      `${clock.length} run_order step${one ? "" : "s"} (${andList(clock.map(([n]) => String(n)))}) run${one ? "s" : ""} under this project's release-age gate, and this host's clock is ${off} (release_age on the step says by how much and how it is known), so no release's age was judged: whether the gate holds ${one ? "it" : "them"} back is NOT CHECKED. Set the host's clock and call again`,
+      unverified
+        ? `${clock.length} run_order step${one ? "" : "s"} (${stepNumbers(clock.map(([n]) => n))}) run${one ? "s" : ""} under this project's release-age gate, and this host's clock could not be checked against the registries' time (release_age on the step says why), so no release's age was judged: whether the gate holds ${one ? "it" : "them"} back is NOT CHECKED. Call again when the registries answer with their time`
+        : `${clock.length} run_order step${one ? "" : "s"} (${stepNumbers(clock.map(([n]) => n))}) run${one ? "s" : ""} under this project's release-age gate, and this host's clock is ${off} (release_age on the step says by how much and how it is known), so no release's age was judged: whether the gate holds ${one ? "it" : "them"} back is NOT CHECKED. Set the host's clock and call again`,
     );
   }
   return parts.length > 0 ? parts.join(". ") : null;
@@ -221,9 +235,5 @@ export function majorsSentence(runOrder: RunOrderStep[]): string | null {
   const majors = runOrder.filter((s) => s.crosses_major && s.crosses_major.length > 0);
   if (majors.length === 0) return null;
   const one = majors.length === 1;
-  return `${majors.length} of the ${runOrder.length} run_order steps cross${one ? "es" : ""} a major version (step${one ? "" : "s"} ${andList(majors.map((s) => String(s.n)))}; crosses_major on the step): read upgrade_impact for ${one ? "it" : "each"} before running the script`;
-}
-
-function andList(items: string[]): string {
-  return items.length <= 1 ? items.join("") : `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}`;
+  return `${majors.length} of the ${runOrder.length} run_order steps cross${one ? "es" : ""} a major version (step${one ? "" : "s"} ${stepNumbers(majors.map((s) => s.n))}; crosses_major on the step): read upgrade_impact for ${one ? "it" : "each"} before running the script`;
 }

@@ -15,11 +15,13 @@
  * "^5.1.0" and the project declares webpack 4; the row was counted as fixed.
  */
 
-import * as fs from "node:fs";
 import * as path from "node:path";
+import { callMemo } from "../call-budget.js";
 import { parsePnpmKey } from "../live/js-lockfile-readers.js";
 import { lockfileParentIndex } from "../live/lockfile-parents.js";
 import { requirementAdmits } from "../live/refresh-rule.js";
+import { projectReadFileSync } from "../project-fs.js";
+import { withoutTail } from "../text-runs.js";
 
 export interface PeerHolder {
   holder: string;
@@ -82,7 +84,7 @@ function pnpmPeers(content: string): PeerIndex {
       inPeers = field[1] === "peerDependencies";
       continue;
     }
-    const item = /^ {6}('[^']+'|"[^"]+"|[^\s:]+):\s*(.+)$/.exec(line);
+    const item = /^ {6}('[^']+'|"[^"]+"|[^\s:]+):\s*(?!\s)(.+)$/.exec(line);
     if (item && inPeers && entry) push(index, unquote(item[1]), { holder: entry[0], holderVersion: entry[1], range: unquote(item[2]) });
   }
   return index;
@@ -94,10 +96,10 @@ function berryPeers(content: string): PeerIndex {
   for (const block of content.split(/\r?\n(?=\S)/)) {
     const resolution = /^ {2}resolution: "?((?:@[^\s/@"]+\/)?[^\s/@"]+)@npm:([^"\s]+)"?/m.exec(block);
     if (!resolution) continue;
-    const peers = /^ {2}peerDependencies:\r?\n((?: {4}.*\r?\n?)+)/m.exec(block);
+    const peers = /^ {2}peerDependencies:\r?\n((?: {4}.*\r?\n)*(?: {4}.*)?)/m.exec(block);
     if (!peers) continue;
     for (const line of peers[1].split(/\r?\n/)) {
-      const item = /^ {4}('[^']+'|"[^"]+"|[^\s:]+):\s*(.+)$/.exec(line);
+      const item = /^ {4}('[^']+'|"[^"]+"|[^\s:]+):\s*(?!\s)(.+)$/.exec(line);
       if (item) push(index, unquote(item[1]), { holder: resolution[1], holderVersion: resolution[2], range: unquote(item[2]) });
     }
   }
@@ -108,7 +110,7 @@ function berryPeers(content: string): PeerIndex {
 export function lockfilePeers(lockfile: string): PeerIndex {
   let content: string;
   try {
-    content = fs.readFileSync(lockfile, "utf-8");
+    content = projectReadFileSync(lockfile, "utf-8");
   } catch {
     return new Map();
   }
@@ -185,23 +187,65 @@ export function clearTargetPeers(): void {
   TARGET_PEERS.clear();
 }
 
+/** A pnpm-lock.yaml's `importers`: per project folder, the version it installs of each package that project declares. */
+function pnpmImporters(content: string): Map<string, Map<string, string>> {
+  const out = new Map<string, Map<string, string>>();
+  let inImporters = false;
+  let current: Map<string, string> | null = null;
+  let dep: string | null = null;
+  // The first version a name is given stands.
+  const set = (version: string) => {
+    if (current && dep !== null && !current.has(dep)) current.set(dep, version);
+  };
+  for (const line of content.split(/\r?\n/)) {
+    if (/^\S/.test(line)) {
+      inImporters = line.trimEnd() === "importers:";
+      continue;
+    }
+    if (!inImporters) continue;
+    const imp = /^ {2}(\S.*):\s*$/.exec(line);
+    if (imp) {
+      const key = unquote(imp[1]);
+      current = out.get(key) ?? new Map<string, string>();
+      out.set(key, current);
+      dep = null;
+      continue;
+    }
+    const d = /^ {6}('[^']+'|"[^"]+"|[^\s:]+):\s*(?!\s)(.*)$/.exec(line);
+    if (d) {
+      dep = unquote(d[1]);
+      // pnpm v5: `name: version` on one line.
+      if (d[2].trim() && !/^\{/.test(d[2].trim())) set(withoutTail(withoutTail(unquote(d[2]), /\(/g), /_/g));
+      continue;
+    }
+    const v = /^ {8}version:\s*(?!\s)(.+)$/.exec(line);
+    if (v) set(withoutTail(unquote(v[1]), /\(/g));
+  }
+  return out;
+}
+
 /**
  * The version of `name` a project (`projectDir`) declares and its lockfile installs for it; null
  * when it does not declare `name` or the lockfile does not say. package-lock v2/v3 `packages`,
  * pnpm `importers`, yarn.lock through its declared range.
  */
 export function declaredInstalled(lockfile: string, projectDir: string, name: string): string | null {
-  let content: string;
-  try {
-    content = fs.readFileSync(lockfile, "utf-8");
-  } catch {
-    return null;
-  }
+  // Read once per tool call, not once per name (P4, D3: the lockstep check asked for each of uptime-kuma's ~100
+  // declared names and parsed its package-lock.json each time, 0.5 to 1 s of the call's last 2.5 s, call after call).
+  const content = callMemo(`declared-installed-text:${lockfile}`, () => {
+    try {
+      return projectReadFileSync(lockfile, "utf-8");
+    } catch {
+      return null;
+    }
+  });
+  if (content === null) return null;
   const rel = path.relative(path.dirname(lockfile), projectDir).split(path.sep).join("/");
   const base = path.basename(lockfile);
   if (base === "package-lock.json" || base === "npm-shrinkwrap.json") {
     try {
-      const lock = JSON.parse(content) as { packages?: Record<string, { version?: string; dependencies?: Record<string, string>; devDependencies?: Record<string, string>; optionalDependencies?: Record<string, string> }> };
+      type Lock = { packages?: Record<string, { version?: string; dependencies?: Record<string, string>; devDependencies?: Record<string, string>; optionalDependencies?: Record<string, string> }> };
+      const lock = callMemo(`declared-installed-json:${lockfile}`, () => JSON.parse(content) as Lock);
       const own = lock.packages?.[rel];
       if (!own || ![own.dependencies, own.devDependencies, own.optionalDependencies].some((s) => typeof s?.[name] === "string")) return null;
       return lock.packages?.[`${rel ? `${rel}/` : ""}node_modules/${name}`]?.version ?? lock.packages?.[`node_modules/${name}`]?.version ?? null;
@@ -210,40 +254,16 @@ export function declaredInstalled(lockfile: string, projectDir: string, name: st
     }
   }
   if (base === "pnpm-lock.yaml") {
-    const importer = rel === "" ? "." : rel;
-    let inImporters = false;
-    let current: string | null = null;
-    let dep: string | null = null;
-    for (const line of content.split(/\r?\n/)) {
-      if (/^\S/.test(line)) {
-        inImporters = line.trimEnd() === "importers:";
-        continue;
-      }
-      if (!inImporters) continue;
-      const imp = /^ {2}(\S.*):\s*$/.exec(line);
-      if (imp) {
-        current = unquote(imp[1]);
-        dep = null;
-        continue;
-      }
-      if (current !== importer) continue;
-      const d = /^ {6}('[^']+'|"[^"]+"|[^\s:]+):\s*(.*)$/.exec(line);
-      if (d) {
-        dep = unquote(d[1]);
-        // pnpm v5: `name: version` on one line.
-        if (dep === name && d[2].trim() && !/^\{/.test(d[2].trim())) return unquote(d[2]).replace(/\(.*$/, "").replace(/_.*$/, "");
-        continue;
-      }
-      const v = /^ {8}version:\s*(.+)$/.exec(line);
-      if (v && dep === name) return unquote(v[1]).replace(/\(.*$/, "");
-    }
-    return null;
+    const importers = callMemo(`declared-installed-pnpm:${lockfile}`, () => pnpmImporters(content));
+    return importers.get(rel === "" ? "." : rel)?.get(name) ?? null;
   }
   if (base === "yarn.lock") {
     let spec: unknown;
     try {
-      const pkg = JSON.parse(fs.readFileSync(path.join(projectDir, "package.json"), "utf-8")) as Record<string, Record<string, unknown> | undefined>;
-      spec = pkg.dependencies?.[name] ?? pkg.devDependencies?.[name] ?? pkg.optionalDependencies?.[name];
+      const pkg = callMemo(`declared-installed-manifest:${projectDir}`, () => JSON.parse(projectReadFileSync(path.join(projectDir, "package.json"), "utf-8")) as Record<string, Record<string, unknown> | undefined>);
+      // Own keys only: a package named `constructor` read Object's constructor from the first section (review 9).
+      const own = (section: Record<string, unknown> | undefined) => (section && Object.hasOwn(section, name) ? section[name] : undefined);
+      spec = own(pkg.dependencies) ?? own(pkg.devDependencies) ?? own(pkg.optionalDependencies);
     } catch {
       return null;
     }
@@ -258,7 +278,7 @@ function npmHoisted(lockfile: string, projectDir: string, name: string): string 
   const base = path.basename(lockfile);
   if (base !== "package-lock.json" && base !== "npm-shrinkwrap.json") return null;
   try {
-    const lock = JSON.parse(fs.readFileSync(lockfile, "utf-8")) as { packages?: Record<string, { version?: string }> };
+    const lock = callMemo(`npm-hoisted-json:${lockfile}`, () => JSON.parse(projectReadFileSync(lockfile, "utf-8")) as { packages?: Record<string, { version?: string }> });
     const rel = path.relative(path.dirname(lockfile), projectDir).split(path.sep).join("/");
     return lock.packages?.[`${rel ? `${rel}/` : ""}node_modules/${name}`]?.version ?? lock.packages?.[`node_modules/${name}`]?.version ?? null;
   } catch {
@@ -285,7 +305,7 @@ function ownPeerConflict(lockfile: string, projectDir: string, pkg: string, vers
     // copy there that another package requires outside the peer range cannot be replaced: ERESOLVE.
     const hoisted = npmHoisted(lockfile, projectDir, name);
     if (hoisted === null || requirementAdmits({ parent: pkg, text: range, dialect: "npm" }, hoisted) !== false) continue;
-    const probes = [...range.matchAll(/\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?/g)].map((m) => m[0]).filter((p) => requirementAdmits({ parent: pkg, text: range, dialect: "npm" }, p) === true);
+    const probes = [...range.matchAll(/(?<!\d)\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?/g)].map((m) => m[0]).filter((p) => requirementAdmits({ parent: pkg, text: range, dialect: "npm" }, p) === true);
     const blocker = (lockfileParentIndex(lockfile)?.parents(name, hoisted) ?? []).find(
       (e) => !e.local && e.range !== null && probes.length > 0 && probes.every((p) => requirementAdmits({ parent: e.parent, text: e.range!, dialect: "npm" }, p) === false),
     );

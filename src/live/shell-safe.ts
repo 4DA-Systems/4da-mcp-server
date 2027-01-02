@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import * as fs from "node:fs";
+import { projectReaddirSync } from "../project-fs.js";
 
 /**
  * Which values may be spliced into a command an agent is told to run.
@@ -70,6 +71,8 @@ export function isShellSafeCargoTarget(target: string): boolean {
 const REFUSED_CHAR = /[$`"'\\%!;&|<>(){}*?[\]^\u2018-\u201f\p{Cc}\p{Cf}\p{Zl}\p{Zp}\u00a0\u1680\u2000-\u200a\u202f\u205f\u3000\u115f\u1160\u3164\uffa0\ufe00-\ufe0f\u{e0100}-\u{e01ef}]/u;
 /** Refused as the first character of the path (after a drive or root). */
 const REFUSED_FIRST = /^[-\u2010-\u2015\u2212~#]/u;
+/** `text` without the slashes at its end (without the lookbehind the expression is tried from every slash of a run inside the text). */
+const withoutEndSlashes = (text: string): string => text.replace(/(?<!\/)\/+$/, "");
 /** A leading drive (`C:/`) or root (`/`): the one place `:` and an empty first segment are allowed. */
 const DIR_ROOT = /^(?:[A-Za-z]:\/|\/)/;
 const MAX_DIR_LENGTH = 1024;
@@ -87,6 +90,19 @@ export function isShellSafeDir(dir: string): boolean {
   if (rest === "" || REFUSED_FIRST.test(rest) || REFUSED_CHAR.test(rest) || rest.includes(":")) return false;
   if (/^@[^/]*$/.test(rest)) return false;
   return rest.split("/").every((segment) => segment !== "");
+}
+
+/**
+ * Whether a problem's "file" is a URL a requirements file includes (`-c https://.../constraints.txt`), named as a URL
+ * and no directory: its host and path, the port taken off, are a plain path. Such a file is never a directory a
+ * command runs in, and was named "[unsafe directory name, escaped: https\u003A//...]" in coverage.refused_includes
+ * (audit 2026-12-22, F4). A URL with anything else in it stays escaped.
+ */
+export function isPlainUrlFile(file: string): boolean {
+  const m = /^[A-Za-z][A-Za-z0-9+.-]*:\/\/([^/?#]+)(\/[^?#]*)?$/.exec(file);
+  if (!m) return false;
+  const host = m[1].replace(/:\d{1,5}$/, "");
+  return /^[A-Za-z0-9.-]+$/.test(host) && isShellSafeDir(withoutEndSlashes(`${host}${m[2] ?? ""}`));
 }
 
 const hex = (cp: number) => (cp > 0xffff ? `\\U${cp.toString(16).toUpperCase().padStart(8, "0")}` : `\\u${cp.toString(16).toUpperCase().padStart(4, "0")}`);
@@ -141,37 +157,180 @@ export function unsafeDirWords(dir: string): string {
  */
 const VERBATIM_KEYS = new Set(["command", "run", "installFix", "projectPath", "projectScope", "project_path", "project_root"]);
 const NAME_START = /[\p{L}\p{N}._-]/u;
-const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/**
+ * Adds an unsafe directory to `out` with each of its unsafe ancestors (`packages/a$(x)` of `packages/a$(x)/sub` may be
+ * named on its own). Ancestors longer than MAX_DIR_LENGTH are not listed: every one is unsafe, for its length, and
+ * escapeUnsafeDirs knows them from the directory itself. Listed, those of one path of 80,000 characters are 1.6 GB.
+ */
+export function addUnsafeDir(out: Set<string>, dir: string): void {
+  out.add(dir);
+  for (let at = dir.indexOf("/"); at >= 0 && at <= MAX_DIR_LENGTH; at = dir.indexOf("/", at + 1)) {
+    const prefix = dir.slice(0, at);
+    if (prefix && !isShellSafeDir(prefix)) out.add(prefix);
+  }
+}
+
+/** Whether `at` stands between the two halves of one character: no name starts or ends there. */
+const insideCharacter = (text: string, at: number): boolean =>
+  at > 0 && at < text.length && (text.charCodeAt(at) & 0xfc00) === 0xdc00 && (text.charCodeAt(at - 1) & 0xfc00) === 0xd800;
+
+/** For each position of `text`, how many characters from there on are the first ones of `name` (the Z function: each is read once). */
+function sharedFrom(name: string, text: string): Int32Array {
+  const s = name.slice(0, text.length) + text;
+  const from = s.length - text.length;
+  const z = new Int32Array(s.length);
+  for (let i = 1, l = 0, r = 0; i < s.length; i++) {
+    let n = i < r ? Math.min(r - i, z[i - l]) : 0;
+    while (i + n < s.length && s.charCodeAt(n) === s.charCodeAt(i + n)) n++;
+    z[i] = n;
+    if (i + n > r) [l, r] = [i, i + n];
+  }
+  return z.subarray(from).map((n) => Math.min(n, from));
+}
+
+/** An unsafe directory as an answer may spell it (with `/` or with `\`), and the directory. */
+interface DirSpelling {
+  spelling: string;
+  dir: string;
+  /** Longer than MAX_DIR_LENGTH: its ancestors longer than this are names too (none when it is no such directory). */
+  ancestorsPast: number;
+}
+
+/**
+ * `text` with every name of `names` that starts a word in it replaced by its label, the longest name first, in one pass.
+ *
+ * The names are looked up in a sorted list, narrowed to those the text goes on with, so a position costs what it shares
+ * with a name and no more. It was one regular expression of every name and every ancestor of it: a requirements file with `-r a/a/a/...`
+ * of 8,000 characters held each of four tools for 4 to 8 s, and at 12,000 the expression was refused after 21 s (the
+ * sweep of long lines, 2026-12-28; in 6.7.2 too). Past MAX_DIR_LENGTH characters what a name shares with the text is
+ * read for the whole text at once (sharedFrom), so a run of one character is not read again from each of its places.
+ */
+function namesReplaced(names: DirSpelling[]): (text: string) => string {
+  const sorted = [...names].sort((a, b) => (a.spelling < b.spelling ? -1 : a.spelling > b.spelling ? 1 : 0));
+  const starts = new Set(sorted.map((n) => n.spelling.charCodeAt(0)));
+  const labels = new Map<string, string>();
+  const labelOf = (dir: string): string => {
+    let label = labels.get(dir);
+    if (label === undefined) labels.set(dir, (label = unsafeDirLabel(dir)));
+    return label;
+  };
+  // A name unsafe only as a whole path (a bare `@scope`) is plain as the start of a longer one
+  // (`@scope/pkg`): matched only where no path segment follows it.
+  const wholeOnly = new Map<DirSpelling, boolean>();
+  const isWholeOnly = (n: DirSpelling): boolean => {
+    let whole = wholeOnly.get(n);
+    if (whole === undefined) wholeOnly.set(n, (whole = isShellSafeDir(`${n.spelling.replace(/\\/g, "/")}/x`)));
+    return whole;
+  };
+  /** How many characters all names of [lo, hi) begin with (the first and the last of a sorted list decide it), up to MAX_DIR_LENGTH. */
+  const common = new Map<number, number>();
+  const commonOf = (lo: number, hi: number, from: number): number => {
+    const key = lo * (sorted.length + 1) + hi;
+    let n = common.get(key);
+    if (n === undefined) {
+      const [a, b] = [sorted[lo].spelling, sorted[hi - 1].spelling];
+      const most = Math.min(a.length, b.length, MAX_DIR_LENGTH);
+      for (n = from; n < most && a.charCodeAt(n) === b.charCodeAt(n); ) n++;
+      common.set(key, n);
+    }
+    return n;
+  };
+  /** The first name in [lo, hi) whose character at `depth` is `code` or later (a name that ends there comes first). */
+  const firstFrom = (lo: number, hi: number, depth: number, code: number): number => {
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (sorted[mid].spelling.length > depth && sorted[mid].spelling.charCodeAt(depth) >= code) hi = mid;
+      else lo = mid + 1;
+    }
+    return lo;
+  };
+  return (text) => {
+    // For each long name this text has shared MAX_DIR_LENGTH characters with: what it shares from each position, and the ancestor at or before each length.
+    const long = new Map<DirSpelling, { shared: Int32Array; ancestor: Int32Array }>();
+    const longOf = (n: DirSpelling) => {
+      let l = long.get(n);
+      if (!l) {
+        const ancestor = new Int32Array(Math.min(n.dir.length, text.length) + 1);
+        for (let i = 1; i < ancestor.length; i++) ancestor[i] = i === n.dir.length || (i > n.ancestorsPast && n.dir[i] === "/") ? i : ancestor[i - 1];
+        long.set(n, (l = { shared: sharedFrom(n.spelling, text), ancestor }));
+      }
+      return l;
+    };
+    let out = "";
+    let done = 0;
+    for (let p = 0; p < text.length; p++) {
+      if (!starts.has(text.charCodeAt(p)) || insideCharacter(text, p)) continue;
+      if (p > 0 && NAME_START.test(text.slice(insideCharacter(text, p - 1) ? p - 2 : p - 1, p))) continue;
+      let [lo, hi, length, dir] = [0, sorted.length, 0, ""];
+      for (let depth = 0; lo < hi; ) {
+        // The names of [lo, hi) all begin with the text's characters from p to p + depth, and share those up to `shared`.
+        const n = sorted[lo];
+        const shared = commonOf(lo, hi, depth);
+        if (shared > depth && !text.startsWith(n.spelling.slice(depth, shared), p + depth)) break;
+        depth = shared;
+        if (n.spelling.length === depth) {
+          const next = text[p + depth];
+          if (!insideCharacter(text, p + depth) && !((next === "/" || next === "\\") && isWholeOnly(n))) [length, dir] = [depth, n.dir];
+          lo++;
+          continue;
+        }
+        if (depth === MAX_DIR_LENGTH) {
+          for (let k = lo; k < hi; k++) {
+            const { shared: sharedAt, ancestor } = longOf(sorted[k]);
+            const reaches = ancestor[sharedAt[p]];
+            if (reaches > length && !insideCharacter(text, p + reaches)) [length, dir] = [reaches, sorted[k].dir];
+          }
+          break;
+        }
+        if (p + depth >= text.length) break;
+        const code = text.charCodeAt(p + depth);
+        lo = firstFrom(lo, hi, depth, code);
+        hi = firstFrom(lo, hi, depth, code + 1);
+      }
+      if (length === 0) continue;
+      out += text.slice(done, p) + labelOf(dir);
+      done = p + length;
+      p = done - 1;
+    }
+    return done === 0 ? text : out + text.slice(done);
+  };
+}
 
 /**
  * `value` (a tool result) with every unsafe directory in `dirs` named by its label wherever it
  * appears in prose: outside command fields and outside `backtick` spans (a span is a command;
  * a directory name holding a backtick is rewritten everywhere but command fields, since no
  * command the server writes holds one). A match must start a word (not follow a letter, digit,
- * `.`, `_` or `-`). Both `/` and `\` spellings are matched; longest first, in one pass.
+ * `.`, `_` or `-`). Both `/` and `\` spellings are matched; longest first, in one pass. The ancestors of a
+ * directory longer than MAX_DIR_LENGTH that are longer than that too count as in `dirs` (addUnsafeDir).
  */
 export function escapeUnsafeDirs<T>(value: T, dirs: Iterable<string>, opts: { verbatim?: Iterable<string> } = {}): T {
   const verbatim = new Set([...VERBATIM_KEYS, ...(opts.verbatim ?? [])]);
   const unsafe = [...new Set([...dirs].filter((d) => !isShellSafeDir(d) && d.length > 0))];
   if (unsafe.length === 0) return value;
-  const label = new Map<string, string>();
+  const spellings = new Map<string, DirSpelling>();
+  const add = (dir: string, ancestorsPast: number) => {
+    spellings.set(dir, { spelling: dir, dir, ancestorsPast });
+    const windows = dir.replace(/\//g, "\\");
+    if (windows !== dir) spellings.set(windows, { spelling: windows, dir, ancestorsPast });
+  };
   for (const d of unsafe) {
-    label.set(d, unsafeDirLabel(d));
-    if (d.includes("/")) label.set(d.replace(/\//g, "\\"), unsafeDirLabel(d));
+    const tick = d.length > MAX_DIR_LENGTH ? d.indexOf("`") : -1;
+    add(d, Math.max(MAX_DIR_LENGTH, tick));
+    // The long ancestors that hold no backtick are kept in a span, as every name without one is.
+    const before = tick < 0 ? -1 : d.lastIndexOf("/", tick);
+    if (before > MAX_DIR_LENGTH && !spellings.has(d.slice(0, before))) add(d.slice(0, before), MAX_DIR_LENGTH);
   }
-  const spellings = [...label.keys()].sort((a, b) => b.length - a.length);
-  const ticked = spellings.filter((s) => s.includes("`"));
-  const plain = spellings.filter((s) => !s.includes("`"));
-  // A name unsafe only as a whole path (a bare `@scope`) is plain as the start of a longer one
-  // (`@scope/pkg`): matched only where no path segment follows it.
-  const wholeOnly = (spelling: string) => isShellSafeDir(`${spelling.replace(/\\/g, "/")}/x`);
-  const alternative = (spelling: string) => `${escapeRegExp(spelling)}${wholeOnly(spelling) ? "(?![/\\\\])" : ""}`;
-  const pattern = (list: string[]) => (list.length > 0 ? new RegExp(`(?<!${NAME_START.source})(?:${list.map(alternative).join("|")})`, "gu") : null);
-  const all = pattern(ticked);
-  const outside = pattern(plain);
+  const replacing = (ticked: boolean) => {
+    const list = [...spellings.values()].filter((n) => n.spelling.includes("`") === ticked);
+    return list.length > 0 ? namesReplaced(list) : null;
+  };
+  const all = replacing(true);
+  const outside = replacing(false);
   const rewrite = (text: string): string => {
-    let s = all ? text.replace(all, (m) => label.get(m) ?? m) : text;
-    if (outside && s.length > 0) s = s.split(/(`[^`\n]*`)/).map((part, i) => (i % 2 === 1 ? part : part.replace(outside, (m) => label.get(m) ?? m))).join("");
+    let s = all ? all(text) : text;
+    if (outside && s.length > 0) s = s.split(/(`[^`\n]*`)/).map((part, i) => (i % 2 === 1 ? part : outside(part))).join("");
     return s;
   };
   const walk = (v: unknown, key: string | null): unknown => {
@@ -214,7 +373,7 @@ export function liveUnsafeDirs(intel: UnsafeDirSources | null | undefined, rootO
       return undefined;
     }
   };
-  const norm = (p: string) => p.replace(/\\/g, "/").replace(/\/+$/, "");
+  const norm = (p: string) => withoutEndSlashes(p.replace(/\\/g, "/"));
   const root = norm(rootOverride ?? call(() => intel.getProjectRoot?.()) ?? "");
   // A directory is judged once: 20 lockfiles of 185,000 entries name a few directories millions of
   // times, and judging each again held dependency_health for 5-9 s (audit 2026-11-25, F-M1).
@@ -231,18 +390,13 @@ export function liveUnsafeDirs(intel: UnsafeDirSources | null | undefined, rootO
       if (rel.toLowerCase().startsWith(`${root.toLowerCase()}/`)) rel = rel.slice(root.length + 1);
     }
     if (rel === "" || rel === "." || isShellSafeDir(rel)) return;
-    out.add(rel);
-    const parts = rel.split("/");
-    for (let i = 1; i < parts.length; i++) {
-      const prefix = parts.slice(0, i).join("/");
-      if (prefix && !isShellSafeDir(prefix)) out.add(prefix);
-    }
+    addUnsafeDir(out, rel);
   };
   const dirOf = (file: string) => norm(file).replace(/\/[^/]*$/, "");
   for (const deps of [call(() => intel.getResolvedDeps?.()) ?? [], call(() => intel.getAuditDeps?.()) ?? []]) for (const d of deps) for (const s of d.sourceDirs ?? []) add(s);
   for (const v of call(() => intel.getVulnerabilities?.())?.vulnerabilities ?? []) for (const s of [...(v.sourceDirs ?? []), ...(v.platformInactiveDirs ?? [])]) add(s);
   for (const r of call(() => intel.getInstallDrift?.()) ?? []) add(r.dir);
-  for (const p of call(() => intel.getLockfileProblems?.()) ?? []) add(dirOf(p.file));
+  for (const p of call(() => intel.getLockfileProblems?.()) ?? []) if (!isPlainUrlFile(p.file)) add(dirOf(p.file));
   // Workspace members, go.work and Cargo members are named from manifests the live layer does not
   // list by directory: the project's own directories with unsafe names are read from disk too.
   if (root) for (const d of unsafeDirsOnDisk(root)) add(d, true);
@@ -273,7 +427,7 @@ function unsafeDirsOnDisk(root: string): string[] {
       if (Date.now() > deadline || seen > 20_000) return out;
       let entries: fs.Dirent[];
       try {
-        entries = fs.readdirSync(rel === "" ? root : `${root}/${rel}`, { withFileTypes: true });
+        entries = projectReaddirSync(rel === "" ? root : `${root}/${rel}`, { withFileTypes: true });
       } catch {
         continue;
       }

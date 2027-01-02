@@ -14,6 +14,7 @@
  */
 
 import { comparePrecedence, parseSemverPrecedence, type SemverPrecedence } from "./semver-precedence.js";
+import { withoutTail } from "../text-runs.js";
 
 type Op = ">=" | ">" | "<" | "<=" | "=";
 interface Comparator {
@@ -32,7 +33,7 @@ interface Partial {
 const WILD = /^[xX*]$/;
 
 function parsePartial(raw: string): Partial | null {
-  const text = raw.trim().replace(/^v/, "").replace(/\+.*$/, "");
+  const text = withoutTail(raw.trim().replace(/^v/, ""), /\+/g);
   if (text === "" || WILD.test(text)) return { major: null, minor: null, patch: null, prerelease: [] };
   const m = /^(\d+|[xX*])(?:\.(\d+|[xX*]))?(?:\.(\d+|[xX*]))?(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/.exec(text);
   if (!m) return null;
@@ -97,7 +98,7 @@ function primitive(op: Op, p: Partial): Comparator[] | null {
 
 /** One comparator token: "^1.2", ">=1.0.0", "~0.3", "1.x". `bareIsCaret` = Cargo's reading of "1.2.3". */
 function comparatorSet(token: string, bareIsCaret: boolean): Comparator[] | null {
-  const m = /^(\^|~>?|>=|<=|>|<|=)?\s*(.*)$/.exec(token.trim());
+  const m = /^(\^|~>?|>=|<=|>|<|=)?\s*(?!\s)(.*)$/.exec(token.trim());
   if (!m) return null;
   const p = parsePartial(m[2]);
   if (!p) return null;
@@ -223,8 +224,8 @@ function compileNpmRange(range: string): Compiled {
  * records for "string-width-cjs") is read by its range: it is the parent's
  * requirement on the aliased package.
  */
-export function npmRangeAdmits(range: string, version: string): boolean | null {
-  const v = parseSemverPrecedence(version);
+export function npmRangeAdmits(range: string, version: string | SemverPrecedence): boolean | null {
+  const v = typeof version === "string" ? parseSemverPrecedence(version) : version;
   if (!v) return null;
   if (range.length > MAX_REQUIREMENT_LENGTH) return null;
   const key = `npm\0${range}`;
@@ -251,8 +252,8 @@ function compileCargoReq(req: string): Compiled {
 }
 
 /** Whether a Cargo version requirement ("0.8", "^1.2", ">=0.10, <0.11", "=1.0.5") admits `version`. Null when unreadable. */
-export function cargoReqAdmits(req: string, version: string): boolean | null {
-  const v = parseSemverPrecedence(version);
+export function cargoReqAdmits(req: string, version: string | SemverPrecedence): boolean | null {
+  const v = typeof version === "string" ? parseSemverPrecedence(version) : version;
   if (!v) return null;
   if (req.length > MAX_REQUIREMENT_LENGTH) return null;
   const key = `cargo\0${req}`;

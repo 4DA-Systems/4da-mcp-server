@@ -43,7 +43,11 @@ function privacyTexts(): Array<{ file: string; text: string }> {
 describe("privacy statements", () => {
   it("each _meta.privacy says a private package's name is never sent, as the README does", () => {
     const readme = fs.readFileSync(path.join(src, "..", "README.md"), "utf8");
-    expect(readme).toContain("Private packages are never sent.");
+    // The README states what the promise rests on (the files and variables this server reads), and lists what is
+    // not read; each answer's own statement is about the names that reading found private.
+    expect(readme).toContain("**Private packages are not sent, as far as your machine's configuration shows them.**");
+    expect(readme).toContain("**What is not read.**");
+    expect(readme).not.toContain("Private packages are never sent");
     const texts = privacyTexts();
     expect([...new Set(texts.map((t) => t.file))].sort(), JSON.stringify(texts)).toEqual(
       expect.arrayContaining(["tools/dependency-check.ts", "tools/upgrade-impact.ts", "tools/vulnerability-scan-format.ts"]),

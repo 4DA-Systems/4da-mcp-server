@@ -4,8 +4,11 @@
  *
  * npx's own options come before the package (after it they would reach the server, which refuses
  * them): `-y` installs without asking, `--prefer-offline` starts a cached copy of the pinned
- * version without asking the registry first. Unpinned, `npx @4da/mcp-server` starts whatever npx
- * cached first, or the newest release, which need not be the server that printed the line.
+ * version without asking the registry first, `--prefix ~/` keeps the current folder's own
+ * `node_modules/@4da/mcp-server` and the registry its `.npmrc` names out (NPX_PREFIX says what it
+ * does not keep out). Unpinned, `npx @4da/mcp-server` starts whatever npx cached first, or the newest
+ * release, which need not be the server that printed the line. What a configuration starts the server
+ * with is not npx but the launcher (launcher.ts).
  */
 
 import { readFileSync } from "node:fs";
@@ -36,11 +39,36 @@ export function readPackageVersion(moduleUrl: string = import.meta.url): string 
 /** This package's version, or null when its package.json cannot be read. */
 export const RUNNING_VERSION = readPackageVersion();
 
-/** npx's options, in the order every surface writes them. */
-export const NPX_OPTIONS: readonly string[] = ["-y", "--prefer-offline"];
+/**
+ * The folder a printed npx command resolves the package from (`--prefix`): the user's home folder,
+ * written `~/`, which npm resolves itself when no shell does (measured on npm 10, 11 and 12, Windows
+ * and Linux), so one text works in a JSON config, in bash, zsh, PowerShell and cmd.
+ *
+ * What it closes, for an npx started in a cloned repository (audit 2026-12-22, D6; measured on 6.7.2):
+ * the repository's `node_modules/@4da/mcp-server` at the pinned version run as the server, and the
+ * `registry=` of its `.npmrc` asked for the package. What it does not (audit 2026-12-27, B1 and B2;
+ * measured with this prefix on npm 10, 11 and 12): a `node_modules/.bin/node` of the repository, which
+ * npm puts first on PATH, still runs, and on Windows the repository's `.npmrc` still chooses the npm
+ * that runs, or a network share npm reads. So nothing this package configures starts npx in the project
+ * (launcher.ts), and the printed commands are to be typed in a folder outside one.
+ */
+export const NPX_PREFIX: readonly string[] = ["--prefix", "~/"];
 
 /**
- * `npx -y --prefer-offline @4da/mcp-server@<version>`; `<version>` when the version is not known.
+ * The variable every configuration sets in the server's environment (audit 2026-12-22, W1). On Windows
+ * cmd.exe looks a program up in its current folder before `PATH` unless this is set, to anything. The
+ * launcher sets it for npx itself; in a configuration it is there for a client that looks `node` up
+ * through cmd.exe in the project's folder, and in a bare npx entry for npm, which starts `mcp-server` the
+ * same way there (measured with the published 6.7.2, npm 10 and 11). Off Windows nothing reads it; it is
+ * written everywhere so one configuration works on every system.
+ */
+export const NPX_ENV: Readonly<Record<string, string>> = Object.freeze({ NoDefaultCurrentDirectoryInExePath: "1" });
+
+/** npx's options, in the order every printed command writes them. */
+export const NPX_OPTIONS: readonly string[] = ["-y", "--prefer-offline", ...NPX_PREFIX];
+
+/**
+ * `npx -y --prefer-offline --prefix ~/ @4da/mcp-server@<version>`; `<version>` when the version is not known.
  * `extra`: further npx options, written after these and before the package (`--allow-scripts=...`).
  */
 export function pinnedNpx(version: string | null, extra: readonly string[] = []): string {
@@ -69,7 +97,9 @@ export function serverUsage(version: string | null): string {
                         address exposes every tool to the network and is
                         refused unless MCP_AUTH_SECRET is set; authentication
                         is then mandatory for every request.
-    --setup             Detect editors and write MCP config
+    --setup             Detect editors and write MCP config. Run it from a folder
+                        outside any project: npx takes the programs it runs from
+                        the folder it is started in.
     --dry-run           With --setup: print each file and entry, write nothing
     --update            With --setup: replace an existing 4da entry that differs
                         (default: keep it and say so)

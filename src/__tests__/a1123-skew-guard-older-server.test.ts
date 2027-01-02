@@ -136,9 +136,18 @@ describe("a data folder with a ledger: a server that records verdicts has run th
     expect(reason).toContain("FOURDA_GUARD (advise, off) is the user's setting: tell the user, and do not change it yourself");
   });
 
+  it("a verdict from an older server: the denial names the release the plugin's launcher starts", () => {
+    const t = new Date(Date.now() - 60_000).toISOString();
+    fs.writeFileSync(path.join(home, LEDGER_FILE), JSON.stringify({ sv: "6.7.2", t, ecosystem: "npm", package: "lodash", version: "4.17.20", verdict: "proceed" }) + "\n");
+    const reason = denial(hook(event("PreToolUse", "Edit", lodashEdit("4.17.20"))))!;
+    // Read from plugin/launch.mjs, where the pin is since the plugin starts the launcher (audit 2026-12-27).
+    const version = (JSON.parse(fs.readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as { version: string }).version;
+    expect(reason).toContain(`the plugin pins @4da/mcp-server@${version}`);
+  });
+
   it("other verdicts on record, none for this version: the same note, without the empty-ledger sentence", () => {
     const t = new Date(Date.now() - 60_000).toISOString();
-    fs.writeFileSync(path.join(home, LEDGER_FILE), JSON.stringify({ sv: "6.7.2", t, ecosystem: "npm", package: "express", version: "4.21.2", verdict: "proceed" }) + "\n");
+    fs.writeFileSync(path.join(home, LEDGER_FILE), JSON.stringify({ sv: "6.7.3", t, ecosystem: "npm", package: "express", version: "4.21.2", verdict: "proceed" }) + "\n");
     const reason = denial(hook(event("PreToolUse", "Edit", lodashEdit("4.17.20"))))!;
     expect(reason).not.toContain("No dependency_check verdict at all");
     expect(reason).toContain("do not retry");
@@ -146,7 +155,7 @@ describe("a data folder with a ledger: a server that records verdicts has run th
 
   it("an unknown answer on record for the version: that answer is named, and the note is left out", () => {
     const t = new Date(Date.now() - 60_000).toISOString();
-    fs.writeFileSync(path.join(home, LEDGER_FILE), JSON.stringify({ sv: "6.7.2", t, ecosystem: "npm", package: "lodash", version: "4.17.20", verdict: "unknown", reason: "the registry did not answer" }) + "\n");
+    fs.writeFileSync(path.join(home, LEDGER_FILE), JSON.stringify({ sv: "6.7.3", t, ecosystem: "npm", package: "lodash", version: "4.17.20", verdict: "unknown", reason: "the registry did not answer" }) + "\n");
     const reason = denial(hook(event("PreToolUse", "Edit", lodashEdit("4.17.20"))))!;
     expect(reason).toContain("the last dependency_check answer was unknown");
     expect(reason).toContain("the registry did not answer");

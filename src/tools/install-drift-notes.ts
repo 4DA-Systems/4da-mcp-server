@@ -11,10 +11,13 @@
  * is already past it. The fix is a reinstall, and the output has to say so.
  */
 
+import { pushTo } from "../live/push-to.js";
+import { listedProjects, MAX_PROJECTS_NAMED, moreProjects } from "./project-list.js";
 import { isActionableVulnerability } from "../live/maintenance.js";
 import type { InstallDriftRecord, VulnerabilityEntry, VulnerabilityScanResult } from "../live/types.js";
+import { withoutEnd } from "../text-runs.js";
 
-const norm = (p: string) => p.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+const norm = (p: string) => withoutEnd(p.replace(/\\/g, "/"), "/").toLowerCase();
 
 /** A relative directory label for a sentence: the scan root reads as words, not ".". */
 export function placeLabel(label: string): string {
@@ -24,7 +27,7 @@ export function placeLabel(label: string): string {
 /** The directories a row names, spelled for a message. */
 export function dirsLabel(dirs: string[], relative: (dir: string) => string = (d) => d.replace(/\\/g, "/")): string {
   const labels = [...new Set(dirs.map(relative))].map(placeLabel).sort();
-  return labels.length > 0 ? labels.join(", ") : "the project";
+  return labels.length > 0 ? listedProjects(labels) : "the project";
 }
 
 /** Drift records for one npm lockfile instance (package at its lockfile version). */
@@ -120,7 +123,11 @@ export function installDriftAdvisories(scan: VulnerabilityScanResult): DriftAdvi
 
 /** The `install_drift` rows and per-vulnerability annotations for one scan. */
 export interface DriftView {
+  /** Ten projects at most per package and pair of versions; the last of them counts the rest (`more_projects`). */
   rows: Array<Record<string, unknown>>;
+  /** Every drifted copy, the ones past the ten included; and those whose installed copy is vulnerable. */
+  total: number;
+  totalVulnerable: number;
   annotate(v: VulnerabilityEntry): Record<string, unknown>;
 }
 
@@ -142,7 +149,12 @@ export function buildDriftView(
     return result.offline ? null : false;
   };
 
-  const rows = drift.map((record) => {
+  // The copies of one package at one pair of versions are one finding, however many projects hold it (project-list.ts).
+  const alike = new Map<string, InstallDriftRecord[]>();
+  for (const r of drift) pushTo(alike, `${r.package}\0${r.lockfileVersion}\0${r.installedVersion}`, r);
+  const left = new Map<InstallDriftRecord, number>();
+  for (const same of alike.values()) same.slice(0, MAX_PROJECTS_NAMED).forEach((r, i) => left.set(r, i === MAX_PROJECTS_NAMED - 1 ? same.length - MAX_PROJECTS_NAMED : 0));
+  const rows = drift.filter((r) => left.has(r)).map((record) => {
     const vulnerableInstalled = answer(record, record.installedVersion);
     const lockfileVulnerable = answer(record, record.lockfileVersion);
     const dir = relative(record.dir);
@@ -167,8 +179,10 @@ export function buildDriftView(
       lockfile_version_vulnerable: lockfileVulnerable,
       fix: record.fix,
       note,
+      ...(left.get(record)! > 0 ? { more_projects: moreProjects(left.get(record)!) } : {}),
     };
   });
+  const totalVulnerable = drift.length === rows.length ? rows.filter((r) => r.vulnerable_installed === true).length : drift.filter((r) => answer(r, r.installedVersion) === true).length;
 
   const inDirs = (dir: string, dirs: string[]) => dirs.some((d) => norm(d) === norm(dir));
 
@@ -210,5 +224,5 @@ export function buildDriftView(
     return {};
   };
 
-  return { rows, annotate };
+  return { rows, total: drift.length, totalVulnerable, annotate };
 }

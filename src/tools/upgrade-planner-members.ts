@@ -14,11 +14,12 @@
  * holds there and on the row of the copy the manifest brings back. A member whose folder is gone is said.
  */
 
-import * as fs from "node:fs";
 import * as path from "node:path";
 import { npmDeclared } from "../live/fix-paths.js";
 import { npmRangeAdmits } from "../live/range-satisfies.js";
 import { relativeDir } from "./vulnerability-scan-format.js";
+import { projectExists, projectReadFileSync, projectStatSync } from "../project-fs.js";
+import { callMemo } from "../call-budget.js";
 
 /** How the reason a mismatched member writes starts. */
 export const MEMBER_MISMATCH_REASON = /^\S+ declares \S+ ".*", which does not admit the \S+ package-lock\.json holds for it there/;
@@ -45,10 +46,10 @@ const LOCKS = new Map<string, { mtime: number; lock: PackageLock | null }>();
 
 function readLock(lockfile: string): PackageLock | null {
   try {
-    const mtime = fs.statSync(lockfile).mtimeMs;
+    const mtime = projectStatSync(lockfile).mtimeMs;
     const cached = LOCKS.get(lockfile);
     if (cached && cached.mtime === mtime) return cached.lock;
-    const lock = JSON.parse(fs.readFileSync(lockfile, "utf-8")) as PackageLock;
+    const lock = JSON.parse(projectReadFileSync(lockfile, "utf-8")) as PackageLock;
     LOCKS.set(lockfile, { mtime, lock });
     return lock;
   } catch {
@@ -56,34 +57,60 @@ function readLock(lockfile: string): PackageLock | null {
   }
 }
 
-/** The package-lock.json that holds `dir`: its own, or the nearest one above it inside `root`. */
+/**
+ * The package-lock.json that holds `dir`: its own, or the nearest one above it inside `root`. Asked for every row of
+ * a plan and every project the row names; the answer is the folder's, worked out once for the running tool call.
+ */
 export function npmLockfileOf(dir: string, root: string): string | null {
+  return callMemo(`planner-members lockfile\0${path.resolve(dir)}\0${path.resolve(root)}`, () => npmLockfileNow(dir, root));
+}
+
+function npmLockfileNow(dir: string, root: string): string | null {
   for (let d = path.resolve(dir); ; d = path.dirname(d)) {
     const f = path.join(d, "package-lock.json");
-    if (fs.existsSync(f)) return f;
+    if (projectExists(f)) return f;
     if (path.relative(root, d) === "" || path.relative(root, d).startsWith("..") || path.dirname(d) === d) return null;
   }
 }
 
+/**
+ * The workspace members an npm lockfile lists, each with its manifest's text (null when the folder is gone): worked
+ * out once for the running tool call. Every row of a plan asked this of every lockfile it named, and each time every
+ * entry of the lockfile was gone through and every member's package.json read again.
+ */
+function memberEntries(lockfile: string): { pkgs: NonNullable<PackageLock["packages"]>; list: Array<{ key: string; dir: string; json: string | null }> } | null {
+  return callMemo(`planner-members entries\0${lockfile}`, () => {
+    const pkgs = readLock(lockfile)?.packages;
+    if (!pkgs) return null;
+    const base = path.dirname(lockfile);
+    const list: Array<{ key: string; dir: string; json: string | null }> = [];
+    for (const key of Object.keys(pkgs)) {
+      // A member's own entry: a path with no node_modules segment (the root is "").
+      if (key === "" || key.split("/").includes("node_modules")) continue;
+      const dir = path.join(base, key);
+      let json: string | null;
+      try {
+        json = projectReadFileSync(path.join(dir, "package.json"), "utf-8");
+      } catch {
+        json = null;
+      }
+      list.push({ key, dir, json });
+    }
+    return { pkgs, list };
+  });
+}
+
 /** Every workspace member of an npm lockfile that names `name` in the lockfile or in its manifest. */
 function members(lockfile: string, name: string): Member[] {
-  const lock = readLock(lockfile);
-  const pkgs = lock?.packages;
-  if (!pkgs) return [];
-  const base = path.dirname(lockfile);
+  const read = memberEntries(lockfile);
+  if (!read) return [];
+  const { pkgs } = read;
   const out: Member[] = [];
-  for (const [key, entry] of Object.entries(pkgs)) {
-    // A member's own entry: a path with no node_modules segment (the root is "").
-    if (key === "" || key.split("/").includes("node_modules")) continue;
-    const dir = path.join(base, key);
-    const json = (() => {
-      try {
-        return fs.readFileSync(path.join(dir, "package.json"), "utf-8");
-      } catch {
-        return null;
-      }
-    })();
-    const lockedSpec = entry.dependencies?.[name] ?? entry.devDependencies?.[name] ?? entry.optionalDependencies?.[name] ?? null;
+  for (const { key, dir, json } of read.list) {
+    const entry = pkgs[key];
+    // Own keys only: a package named `constructor` read Object's constructor as a locked spec (review 9).
+    const own = (section: Record<string, string> | undefined) => (section && Object.hasOwn(section, name) ? section[name] : undefined);
+    const lockedSpec = own(entry.dependencies) ?? own(entry.devDependencies) ?? own(entry.optionalDependencies) ?? null;
     const spec = json === null ? null : npmDeclared(json, name);
     if (spec === null && lockedSpec === null) continue;
     const held = pkgs[`${key}/node_modules/${name}`]?.version ?? pkgs[`node_modules/${name}`]?.version ?? null;

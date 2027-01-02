@@ -9,7 +9,6 @@
  * although poetry.lock records `certifi = ">=2017.4.17"` under requests and PyPI says the same.
  */
 
-import * as fs from "node:fs";
 import * as path from "node:path";
 import type { LiveIntelligence } from "../live/index.js";
 import type { FixPathSources } from "../live/fix-paths.js";
@@ -33,6 +32,7 @@ import { readTextFile } from "../live/text-file.js";
 import { compareVersions } from "../live/version-compare.js";
 import { poetryRefreshMoves } from "./upgrade-planner-poetry-moves.js";
 import { relativeDir } from "./vulnerability-scan-format.js";
+import { projectExists } from "../project-fs.js";
 
 /** The planner fields this module reads and rewrites (a subset of FixPathStep). */
 export interface PyGoStep {
@@ -275,7 +275,7 @@ export const GO_VENDOR_START = "Go: this module vendors its dependencies";
 /** Whether the Go module at `dir` (project-relative) keeps a vendor directory: vendor/modules.txt beside its go.mod. */
 export function goModuleVendors(root: string, dir: string): boolean {
   const at = path.resolve(root, dir);
-  return fs.existsSync(path.join(at, "go.mod")) && fs.existsSync(path.join(at, "vendor", "modules.txt"));
+  return projectExists(path.join(at, "go.mod")) && projectExists(path.join(at, "vendor", "modules.txt"));
 }
 
 /**

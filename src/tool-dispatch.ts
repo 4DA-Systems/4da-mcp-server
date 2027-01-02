@@ -6,6 +6,7 @@
  * Adding a new tool = add to this map + schema-registry + barrel export.
  */
 
+import { boundAnswer } from "./answer-bound.js";
 import { maskedNote, screenArguments } from "./argument-screen.js";
 import type { CallToolResult } from "@modelcontextprotocol/server";
 
@@ -14,8 +15,9 @@ import { appCompatibilityError, withAppCompatibility } from "./app-compat.js";
 import { assertToolPermission } from "./auth-context.js";
 import { checkBuildStaleness } from "./build-staleness.js";
 import { cleanStrings } from "./tool-args.js";
-import { callQuotes, raceCallBudget, runWithCallBudget } from "./call-budget.js";
-import { lateAnswer } from "./late-answer.js";
+import { callQuotes, raceCallBudget, runWithCallBudget, settleWithin } from "./call-budget.js";
+import { recordVerdicts } from "./check-ledger.js";
+import { lateAnswer, lateLedgerItems } from "./late-answer.js";
 import { withRegistryQuotes, withUntrustedTextNote } from "./untrusted-text.js";
 import { TOOL_REGISTRY } from "./schema-registry.js";
 
@@ -132,6 +134,14 @@ const FRESHNESS_TOOLS = new Set([
 ]);
 
 /**
+ * Tools that answer from what the user stored, with a `limit` or a fixed number of rows and no paging: not cut at the
+ * bound of an answer. `check_decision_alignment` reads the same store as `decision_memory` and no file of a project: 50
+ * related decisions of 4 KB were cut to 27, where 6.7.2 gave all 379 KB, and the note on the cut advised parameters
+ * the tool does not take (review E2 of 2026-12-27, F8).
+ */
+const OWN_STORE_TOOLS = new Set(["decision_memory", "agent_memory", "check_decision_alignment"]);
+
+/**
  * Dispatch a tool call by name. Awaits uniformly (no-op for sync executors).
  * Returns MCP-formatted response with JSON-serialized result.
  *
@@ -139,6 +149,11 @@ const FRESHNESS_TOOLS = new Set([
  * every tool call passes through. Stdio callers are unaffected (no auth
  * context; the host already owns the process).
  */
+/** How long a late answer waits for its ledger line to be written. */
+export const LATE_LINE_WAIT_MS = 500;
+/** `written`, waited for no longer than `ms`: an answer that is already late is not held for a disk as well. */
+export const lateLineWritten = (written: Promise<void>, ms = LATE_LINE_WAIT_MS): Promise<void> => settleWithin(written, ms, () => undefined);
+
 export async function dispatchTool(
   name: string,
   db: FourDADatabase | null,
@@ -191,7 +206,16 @@ export async function dispatchTool(
   let result: unknown;
   try {
     result = await runWithCallBudget(options.startedAt ?? Date.now(), async () => {
-      const answer = await raceCallBudget(run(), (budgetMs) => lateAnswer(name, toolArgs, budgetMs));
+      const late: { line: Promise<void> | null } = { line: null };
+      const answer = await raceCallBudget(run(), (budgetMs) => {
+        // What the late answer says avoid goes to the check ledger (late-answer.ts lateHolds)...
+        late.line = recordVerdicts(lateLedgerItems(name, toolArgs));
+        return lateAnswer(name, toolArgs, budgetMs);
+      });
+      // ...and is written before the answer is given: it was started first and landed 2 to 48 ms after the answer
+      // (seventh pass of the hook's review, 2026-12-27, L3). Not waited for past LATE_LINE_WAIT_MS: an answer that is
+      // already late is not held for a disk as well.
+      if (late.line !== null) await lateLineWritten(late.line);
       quotes = callQuotes();
       noteFinishedCall();
       return answer;
@@ -215,15 +239,20 @@ export async function dispatchTool(
   // Every tool that returns third-party text says which fields hold it (`_meta.untrusted_text`),
   // here when the tool does not say it itself.
   // An attached app outside the supported range is said on every answer that reads its data (app-compat.ts).
-  const payload = withAppCompatibility(
+  const whole = withAppCompatibility(
     name,
     db,
     cleanStrings(withRegistryQuotes(withUntrustedTextNote(name, db !== null && !db.isStandalone && SOURCE_FILTERED_TOOLS.has(name) ? attachSourcesNote(db, annotated) : annotated), quotes)),
   );
-  if (maskedArgs > 0 && payload !== null && typeof payload === "object" && !Array.isArray(payload)) {
-    const p = payload as Record<string, unknown>;
+  if (maskedArgs > 0 && whole !== null && typeof whole === "object" && !Array.isArray(whole)) {
+    const p = whole as Record<string, unknown>;
     p._meta = { ...((p._meta as Record<string, unknown> | undefined) ?? {}), credential_masked: maskedNote(maskedArgs) };
   }
+  // No answer is over 256 KB of text, whatever the repository holds (answer-bound.ts). What the user stored is not the
+  // repository's: `decision_memory` and `agent_memory` give as many rows as `limit` asks for, and neither has a way to
+  // ask for the rows after a cut. Bounded like the rest, a `list` of 12,868 decisions gave 898 and the others could be
+  // reached by no call (the environment harness of 2026-12-27, the first run after the bound; 6.7.2 gives them all).
+  const { payload, text } = OWN_STORE_TOOLS.has(name) ? { payload: whole, text: JSON.stringify(whole) } : await boundAnswer(name, whole);
   // An executor that returns `{ error: "<message>" }` failed: say so in the
   // protocol, not only in the body, so the host and model treat it as an error.
   const failed =
@@ -237,7 +266,7 @@ export async function dispatchTool(
       ? { structuredContent: payload as Record<string, unknown> }
       : {};
   return {
-    content: [{ type: "text", text: JSON.stringify(payload) }],
+    content: [{ type: "text", text }],
     ...structured,
     ...(failed ? { isError: true } : {}),
   };

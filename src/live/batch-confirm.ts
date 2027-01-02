@@ -33,6 +33,7 @@ function dep(ecosystem: OsvEcosystem, name: string, version: string): ResolvedDe
 /** A release number OSV can be asked about (release-version.ts); anything else is never asked about and never confirmed. */
 export { isConcreteVersion } from "./release-version.js";
 import { isConcreteVersion } from "./release-version.js";
+import { pushTo } from "./push-to.js";
 
 /** Ask the batch query about these releases, at most until `deadline`. A release that is not a concrete version is left out (unconfirmedWhy says why). */
 export async function batchAnswer(query: AdvisoryQuery, releases: Array<{ ecosystem: OsvEcosystem; name: string; version: string }>, deadline: number): Promise<BatchAnswer> {
@@ -56,7 +57,7 @@ export async function batchAnswer(query: AdvisoryQuery, releases: Array<{ ecosys
   const ids = new Map<string, string[]>();
   for (const v of answer.vulnerabilities) {
     const k = keyOf(v.ecosystem, v.package, v.currentVersion);
-    ids.set(k, [...(ids.get(k) ?? []), v.vulnId]);
+    pushTo(ids, k, v.vulnId);
   }
   return { read: true, idsAt: (ecosystem, name, version) => ids.get(keyOf(ecosystem, name, version)) ?? [] };
 }

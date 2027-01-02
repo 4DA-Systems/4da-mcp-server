@@ -3,7 +3,8 @@
  * A yarn.lock's local parent edges are read from the package.json files, so its cached parent
  * index is current only while those are unchanged as well as the lockfile: a manifest edited
  * without touching yarn.lock rebuilds the edges, and no step names a parent it no longer declares.
- * Keyed on the manifests' content, so the outcome does not depend on timestamp granularity.
+ * A manifest is known by its time, size and inode: two writes of one length within a tick of the disk's clock (4 to 16 ms) read as
+ * one, so a tick passes here before each edit.
  */
 
 import * as fs from "node:fs";
@@ -19,6 +20,11 @@ describe("yarn local parent edges follow the manifests", () => {
   let dir: string;
   afterEach(() => removeProject(dir));
 
+  /** Longer than a tick of the clock the disk stamps with. */
+  const edit = (file: string, text: string) => {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+    fs.writeFileSync(file, text);
+  };
   const localParents = (name: string, version: string) =>
     (readLockfileParents(path.join(dir, "yarn.lock"), name, version)?.edges ?? []).filter((e) => e.local).map((e) => `${e.dir} ${e.section}`);
 
@@ -26,10 +32,10 @@ describe("yarn local parent edges follow the manifests", () => {
     clearLockfileParentCache();
     dir = tempProject({ "package.json": JSON.stringify({ name: "app", dependencies: { mkdirp: "0.5.1" } }), "yarn.lock": LOCK });
     expect(localParents("mkdirp", "0.5.1")).toEqual([". dependencies"]);
-    // Same length on purpose: only the content says it changed.
-    fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ name: "app", dependencies: { mkdirx: "0.5.1" } }));
+    // Same length on purpose: only its time says it changed.
+    edit(path.join(dir, "package.json"), JSON.stringify({ name: "app", dependencies: { mkdirx: "0.5.1" } }));
     expect(localParents("mkdirp", "0.5.1")).toEqual([]);
-    fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ name: "app", devDependencies: { mkdirp: "0.5.1" } }));
+    edit(path.join(dir, "package.json"), JSON.stringify({ name: "app", devDependencies: { mkdirp: "0.5.1" } }));
     expect(localParents("mkdirp", "0.5.1")).toEqual([". devDependencies"]);
   });
 
@@ -44,7 +50,7 @@ describe("yarn local parent edges follow the manifests", () => {
     const reads = lockfileParentReads();
     expect(localParents("mkdirp", "0.5.1")).toEqual(["packages/api dependencies"]);
     expect(lockfileParentReads()).toBe(reads);
-    fs.writeFileSync(path.join(dir, "packages", "api", "package.json"), JSON.stringify({ name: "api", dependencies: { mkdirq: "0.5.1" } }));
+    edit(path.join(dir, "packages", "api", "package.json"), JSON.stringify({ name: "api", dependencies: { mkdirq: "0.5.1" } }));
     expect(localParents("mkdirp", "0.5.1")).toEqual([]);
   });
 });

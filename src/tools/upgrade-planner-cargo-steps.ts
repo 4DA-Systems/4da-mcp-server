@@ -20,9 +20,9 @@
  *   (crossbeam-epoch before crossbeam-utils, openssl before openssl-src).
  */
 
-import * as fs from "node:fs";
 import * as path from "node:path";
 import { pushAll } from "../array-utils.js";
+import { cargoMemberDirs } from "../live/cargo-members.js";
 import { cargoHoldWords, cargoPreciseCheck, cargoPreciseKept, cargoStepCommand, type CargoHold, type CargoMove, type CargoPreciseVerdict } from "../live/cargo-precise.js";
 import type { FixPathSources } from "../live/fix-paths.js";
 import { parseCargoLockPackages } from "../live/lockfile-parsers.js";
@@ -30,6 +30,8 @@ import { cargoReqAdmits } from "../live/range-satisfies.js";
 import { isShellSafeName, isShellSafeVersion } from "../live/shell-safe.js";
 import { compareVersions } from "../live/version-compare.js";
 import { isPrereleaseVersion } from "../live/osv-ranges.js";
+import { projectExists, projectReadFileSync } from "../project-fs.js";
+import { pushTo } from "../live/push-to.js";
 
 /** How the reasons this pass writes start: a row with one is not counted as fixed by a command. */
 export const CARGO_STEP_REASON_START = "Cargo: no command is named for ";
@@ -72,7 +74,7 @@ export function cargoLockFor(root: string, dir: string): string | null {
   let at = path.resolve(top, dir);
   for (let i = 0; i < 32; i++) {
     const file = path.join(at, "Cargo.lock");
-    if (fs.existsSync(file)) return file;
+    if (projectExists(file)) return file;
     const r = path.relative(top, at);
     if (r === "" || r.startsWith("..") || path.isAbsolute(r)) return null;
     at = path.dirname(at);
@@ -82,7 +84,7 @@ export function cargoLockFor(root: string, dir: string): string | null {
 
 function readText(file: string): string | null {
   try {
-    return fs.readFileSync(file, "utf8");
+    return projectReadFileSync(file, "utf8");
   } catch {
     return null;
   }
@@ -100,7 +102,7 @@ interface CargoGraph {
 function graphOf(content: string): CargoGraph {
   const packages = parseCargoLockPackages(content);
   const locked = new Map<string, string[]>();
-  for (const p of packages) locked.set(p.name, [...(locked.get(p.name) ?? []), p.version]);
+  for (const p of packages) pushTo(locked, p.name, p.version);
   const deps = new Map<string, string[]>();
   for (const p of packages) {
     const out: string[] = [];
@@ -383,24 +385,7 @@ export function withCargoKeptCopies(rows: CargoStepRow[], root: string, applies:
   }
 }
 
-const WORKSPACE_TABLE = /^\s*\[workspace\]\s*(?:#.*)?$/m;
-
-/** A `[workspace]` table's `members` or `exclude` patterns, as written. */
-function workspaceList(manifest: string, key: "members" | "exclude"): string[] {
-  const at = manifest.search(WORKSPACE_TABLE);
-  if (at < 0) return [];
-  const body = manifest.slice(at).split(/\n\s*\[(?!\s*")/)[0] ?? "";
-  const list = new RegExp(`(?:^|\\n)\\s*${key}\\s*=\\s*\\[([\\s\\S]*?)\\]`).exec(body);
-  return list ? [...list[1].matchAll(/["']([^"']+)["']/g)].map((m) => m[1].replace(/\\/g, "/").replace(/\/+$/, "")).slice(0, 300) : [];
-}
-
-/** Whether a workspace pattern (`crates/*`, `linux/uhid-sys`) names the relative directory `rel`. */
-function patternNames(pattern: string, rel: string): boolean {
-  const p = pattern.replace(/^\.\//, "").split("/");
-  const r = rel.split("/");
-  if (p.length !== r.length) return false;
-  return p.every((seg, i) => new RegExp(`^${seg.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, "[^/]*").replace(/\?/g, "[^/]")}$`).test(r[i]));
-}
+const WORKSPACE_TABLE = /^[^\S\n\r\u2028\u2029]*\[workspace\][^\S\n\r\u2028\u2029]*(?:#.*)?$/m;
 
 /**
  * Why the Cargo.lock nearest a step's directory is not the one cargo uses there, or null when it is
@@ -420,7 +405,7 @@ export function unusedLockWords(root: string, dir: string): string | null {
   // The package cargo works on: the nearest Cargo.toml at or above the step's directory.
   let pkgDir: string | null = null;
   for (let at = path.resolve(top, dir), i = 0; i < 32; i++) {
-    if (fs.existsSync(path.join(at, "Cargo.toml"))) {
+    if (projectExists(path.join(at, "Cargo.toml"))) {
       pkgDir = at;
       break;
     }
@@ -438,8 +423,11 @@ export function unusedLockWords(root: string, dir: string): string | null {
       if (r.startsWith("..") || path.isAbsolute(r)) break;
       const text = readText(path.join(at, "Cargo.toml"));
       if (text !== null && WORKSPACE_TABLE.test(text)) {
-        const member = path.relative(at, pkgDir).replace(/\\/g, "/");
-        if (workspaceList(text, "members").some((m) => patternNames(m, member)) && !workspaceList(text, "exclude").some((m) => patternNames(m, member))) wsRoot = at;
+        try {
+          if (cargoMemberDirs(at, text).includes(pkgDir)) wsRoot = at;
+        } catch {
+          return null; // Which members the workspace has is not known, so neither is which lockfile cargo uses: nothing is said against this one.
+        }
         break;
       }
       if (r === "") break;
@@ -535,7 +523,7 @@ export function cargoRunOrderSettler(root: string, book: CargoMoveBook | null): 
       if (file && !states.has(file)) {
         const text = readText(file);
         const locked = new Map<string, string[]>();
-        if (text !== null) for (const p of parseCargoLockPackages(text)) locked.set(p.name, [...(locked.get(p.name) ?? []), p.version]);
+        if (text !== null) for (const p of parseCargoLockPackages(text)) pushTo(locked, p.name, p.version);
         states.set(file, text === null ? null : { locked, mover: new Map(), named: new Set(), unmodeled: false });
       }
       const st = file ? states.get(file) : null;
@@ -659,10 +647,16 @@ export async function withCargoStepPreconditions(rows: CargoStepRow[], root: str
     return graphs.get(file) ?? null;
   };
   const prereqsCache = new Map<string, Promise<CargoPreciseVerdict | null>>();
+  const unusedCache = new Map<string, string | null>();
+  const unusedWords = (dir: string): string | null => {
+    let words = unusedCache.get(dir);
+    if (words === undefined) unusedCache.set(dir, (words = unusedLockWords(root, dir)));
+    return words;
+  };
   /** The fix of one command: kept (maybe with a pre-update), or taken off as words. */
   const judge = async (c: Field): Promise<Judged> => {
     // A lockfile cargo does not use here: what it lists is not what a build installs (a1201 C9).
-    const unused = unusedLockWords(root, c.dir);
+    const unused = unusedWords(c.dir);
     if (unused) return { words: `\`${c.command}\`: ${unused}` };
     if (c.command.includes("&&")) {
       // Already carries its pre-updates (the refresh that named it checked it): only what that check

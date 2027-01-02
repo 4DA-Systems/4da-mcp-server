@@ -19,6 +19,7 @@ import { exactVersion, MAX_LOCKFILE_LINE, yarnHeaderSpecs, yarnPackageName } fro
 import { expandWorkspaces, isLocalSpec, MAX_MEMBER_MANIFESTS, isRuntimeSection, readManifestDeclarations, type ManifestDeclarations, type MemberListGap } from "./js-manifests.js";
 import type { DeclaredDependency } from "./lockfile-types.js";
 import { ScopeGraph } from "./scope-graph.js";
+import { withoutEnd } from "../text-runs.js";
 
 /** What a lockfile's own graph and the project's manifests establish about its copies. */
 export interface LockGrade {
@@ -127,7 +128,7 @@ function readYarnEntries(content: string): { entries: YarnEntry[]; whole: boolea
 
 /** A workspace directory a lockfile names, when it stays inside the project. */
 function insideProject(dir: string): string | null {
-  const clean = dir.replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+$/, "");
+  const clean = withoutEnd(dir.replace(/\\/g, "/").replace(/^\.\//, ""), "/");
   if (clean === "" || clean === ".") return ".";
   if (path.isAbsolute(clean) || /^[A-Za-z]:/.test(clean) || clean.split("/").includes("..")) return null;
   return clean;

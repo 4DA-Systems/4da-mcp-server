@@ -1,31 +1,27 @@
 // SPDX-License-Identifier: Apache-2.0
 /**
- * dependency_check, what a pass finds beside the advisories (dependency-check.ts checkPass): a clean
- * release inside the release-age hold that holding back would leave nothing safe for (a waiver), a
- * name that is malware itself, and a new dependency one slip from a popular package.
+ * dependency_check, what a pass finds beside the advisories (dependency-check.ts checkPass): a name that
+ * is malware itself, a new dependency one slip from a popular package, and a Go path whose lower-case
+ * spelling has advisories. (A clean release inside the release-age hold is no longer waived here: the
+ * hold's one ruling decides it, dependency-check-hold.ts.)
  */
 
 import type { HostClockSkew } from "../live/host-clock.js";
 import { npmWeeklyDownloads } from "../live/npm-downloads.js";
 import type { AdvisoryRanges } from "../live/osv-ranges.js";
-import type { CheckEcosystem, PackageReleaseIndex, RegistryLookup, ReleaseMetadataSource } from "../live/release-metadata.js";
+import type { CheckEcosystem, PackageReleaseIndex, RegistryLookup } from "../live/release-metadata.js";
 import { isSecurityHoldingRelease } from "../live/osv-scanner.js";
-import type { AdvisoryFacts, CheckItem, HoldWaiver, Signal } from "./dependency-check-signals.js";
-import { checkRange, isPrereleaseIn, lineOf, rangeAdmits } from "./dependency-check-versions.js";
+import type { AdvisoryFacts, CheckItem, Signal } from "./dependency-check-signals.js";
 import { maliciousName, type MaliciousName } from "./dependency-check-malicious.js";
 import { nameCheckSignal, nearMissOf } from "./dependency-check-nearmiss.js";
 import { pypiNameCheckSignal, pypiNearMissOf } from "./dependency-check-nearmiss-pypi.js";
 import { normalizePypiName } from "./briefing-names.js";
 import { lookupKey, type Resolved } from "./dependency-check-items.js";
 import type { AdvisoryListReader, Lookups, PassContext } from "./dependency-check-lookups.js";
-import { pickAges } from "./dependency-check-clock.js";
-import { hasRealAdvisory } from "./dependency-check-batch.js";
 import { findCaseVariants } from "./dependency-check-gocase.js";
 
 /** What a pass finds about its items beside their advisories. */
 export interface Findings {
-  /** Clean targets inside the release-age hold that holding back would leave nothing safe for. */
-  holdWaivers: Map<Resolved, HoldWaiver>;
   /** Names that are malware themselves. */
   malicious: Map<Resolved, MaliciousName>;
   /**
@@ -38,11 +34,10 @@ export interface Findings {
   caseVariants: Map<Resolved, Signal>;
 }
 
-/** The hold waivers, then the malware names, then the near-miss names. */
+/** The malware names, then the near-miss names, then the Go case variants. */
 export async function gatherFindings(ctx: PassContext, lookups: Lookups, items: Resolved[], advisoriesFor: (item: CheckItem) => AdvisoryFacts): Promise<Findings> {
-  const { now, liveIntel, sources, packageAdvisoryLists } = ctx;
+  const { now, liveIntel, packageAdvisoryLists } = ctx;
   const { indexes, advisoryLists } = lookups;
-  const holdWaivers = await findHoldWaivers(items, indexes, advisoryLists, packageAdvisoryLists, sources.Go, advisoriesFor, now);
   // A name that is malware itself (a typo-squat npm took down): avoid, whatever the release says.
   const malicious = await findMaliciousNames(items, indexes, advisoryLists, packageAdvisoryLists);
   // A new npm dependency one slip away from a popular package: review or avoid unless it is established.
@@ -57,74 +52,7 @@ export async function gatherFindings(ctx: PassContext, lookups: Lookups, items: 
   );
   const nameChecks = await findNearMisses(items, indexes, malicious, now, (ecosystem, name) => installedNames.has(installedKey(ecosystem, name)));
   const caseVariants = await findCaseVariants(ctx, items, advisoriesFor);
-  return { holdWaivers, malicious, nameChecks, caseVariants };
-}
-
-/** Go publish dates read per item to decide a hold waiver (the list has none). */
-const GO_WAIVER_READS = 8;
-
-/**
- * Clean `to` versions inside the release-age hold for which holding back
- * leaves nothing safe to write: every safe release on the line is inside the
- * hold as well, and the line has older releases, all with a known advisory.
- * A package whose only releases are new keeps the hold, which is what it is for.
- * An undated release (Go lists carry no dates) counts as old, never as safe.
- */
-async function findHoldWaivers(
-  items: Resolved[],
-  indexes: Map<string, RegistryLookup<PackageReleaseIndex>>,
-  advisoryLists: Map<string, AdvisoryRanges[] | null>,
-  packageAdvisoryLists: AdvisoryListReader,
-  go: ReleaseMetadataSource,
-  advisoriesFor: (item: CheckItem) => AdvisoryFacts,
-  now: Date,
-): Promise<Map<Resolved, HoldWaiver>> {
-  const out = new Map<Resolved, HoldWaiver>();
-  const held = items.filter((i) => {
-    const lookup = indexes.get(lookupKey(i));
-    if (i.unresolved || lookup?.status !== "ok") return false;
-    const facts = advisoriesFor(i);
-    return facts.available && !hasRealAdvisory(facts) && pickAges(lookup.data, now).young(i.to);
-  });
-  if (held.length === 0) return out;
-  const missing = held.filter((i) => !advisoryLists.has(lookupKey(i)));
-  for (const [k, v] of await packageAdvisoryLists(missing)) advisoryLists.set(k, v);
-
-  for (const item of held) {
-    const lookup = indexes.get(lookupKey(item));
-    const advisories = advisoryLists.get(lookupKey(item));
-    const line = lineOf(item.ecosystem, item.to);
-    if (lookup?.status !== "ok" || !advisories || !line) continue;
-    const index = lookup.data;
-    const rc = checkRange({ ecosystem: item.ecosystem, index, range: line, basis: "same_line", advisories, from: item.from, allowPrerelease: isPrereleaseIn(item.ecosystem, item.to) });
-    // safe_versions holds the newest few; it must reach the smallest to cover them all.
-    if (rc.smallest_safe_in_range === null || !rc.safe_versions.includes(rc.smallest_safe_in_range)) continue;
-    if (item.ecosystem === "Go") {
-      const undated = rc.safe_versions.filter((v) => !index.releases[v]?.publishedAt).slice(0, GO_WAIVER_READS);
-      if (undated.length > 0) {
-        const read = await go.getReleases(item.package, undated);
-        if (read.status === "ok") {
-          for (const v of undated) if (read.data.releases[v]) index.releases[v] = read.data.releases[v];
-        }
-      }
-    }
-    // No waiver from an age that is not judged: a safe release dated after this host's clock is not
-    // known to be inside the hold, and an older one so dated is not known to be past it.
-    const ages = pickAges(index, now);
-    if (!rc.safe_versions.every(ages.young)) continue;
-    const safe = new Set(rc.safe_versions);
-    const older = Object.values(index.releases).filter(
-      (r) =>
-        !r.withdrawn &&
-        !safe.has(r.version) &&
-        !isPrereleaseIn(item.ecosystem, r.version) &&
-        rangeAdmits(item.ecosystem, line, r.version) === true &&
-        !ages.young(r.version) &&
-        !ages.unread(r.version),
-    );
-    if (older.length > 0) out.set(item, { line, olderVulnerable: older.length });
-  }
-  return out;
+  return { malicious, nameChecks, caseVariants };
 }
 
 /**

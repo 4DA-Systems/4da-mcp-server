@@ -29,6 +29,16 @@ export function yieldIfDue(): Promise<void> | undefined {
 }
 
 /**
+ * One whole turn between two long steps: what waits on the input is read in it. One setImmediate is not that where the step
+ * before began in the turn that read a request: what follows runs right after it, before the input is looked at again
+ * (measured 2026-12-31: a ping waited for both steps, 6 s).
+ */
+export async function wholeTurn(): Promise<void> {
+  for (let i = 0; i < 2; i++) await new Promise<void>((resolve) => setImmediate(resolve));
+  last = performance.now();
+}
+
+/**
  * Work written as a generator that `yield`s at points where it may pause: the same code runs to
  * completion in one turn (`runSteps`, for every synchronous caller) or gives the event loop a turn
  * whenever a slice is due (`runStepsYielding`). One body for both, so the two cannot disagree on a
@@ -45,6 +55,16 @@ export type Steps<T> = Generator<void | Promise<void>, T, void>;
 
 /** How many lines or entries a loop handles between two pause points (a power of two, for `& STEP_MASK`). */
 export const STEP_MASK = 2047;
+
+/** `items.map(fn)` with a pause point after every item: for a list as long as the project, and work per item. */
+export function* mapSteps<A, B>(items: readonly A[], fn: (item: A) => B): Steps<B[]> {
+  const out: B[] = [];
+  for (const item of items) {
+    out.push(fn(item));
+    yield;
+  }
+  return out;
+}
 
 /** Run `steps` to completion now, never pausing (a yielded promise is not waited for). */
 export function runSteps<T>(steps: Steps<T>): T {
@@ -88,4 +108,9 @@ export async function runStepsYielding<T, S>(steps: Steps<T>, current: () => boo
       }
     }
   }
+}
+
+/** Run `steps` to their end, giving the event loop a turn whenever a slice is due: for work nothing can supersede. */
+export function finishSteps<T>(steps: Steps<T>): Promise<T> {
+  return runStepsYielding<T, never>(steps, () => true, undefined as never);
 }

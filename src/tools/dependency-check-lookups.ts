@@ -243,7 +243,8 @@ function advisoryListReader(fixSources: FixPathSources | null): AdvisoryListRead
  * range checks and in the verdict alike.
  */
 function verdictView(a: AdvisoryRanges): AdvisoryRanges {
-  return a.maintenance && !a.declaredNotice ? { ...a, maintenance: false } : a;
+  // Declared informational with a `fixed` event (wording alone never carries one): an advisory here, said as informational (review 14, H1).
+  return a.maintenance && !a.declaredNotice ? { ...a, maintenance: false, informational: true } : a;
 }
 
 /** Run at most `limit` of the given tasks at once. */

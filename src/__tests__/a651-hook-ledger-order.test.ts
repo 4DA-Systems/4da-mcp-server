@@ -35,7 +35,7 @@ afterEach(() => {
 const NOW = Date.parse("2026-11-24T12:00:00Z");
 const MIN = 60_000;
 const e = (minutesAgo: number, fields: Record<string, unknown>) => ({ t: new Date(NOW - minutesAgo * MIN).toISOString(), ecosystem: "npm", package: "lodash", version: "4.17.20", ...fields });
-const lines = (entries: unknown[]) => entries.map((x) => JSON.stringify({ sv: "6.7.2", ...(x as object) })).join("\n") + "\n";
+const lines = (entries: unknown[]) => entries.map((x) => JSON.stringify({ sv: "6.7.3", ...(x as object) })).join("\n") + "\n";
 const decide = () => (respond({ hook_event_name: "PreToolUse", tool_name: "Bash", cwd: project, tool_input: { command: "npm i lodash@4.17.20" } }, { FOURDA_MCP_HOME: home }, NOW) === "" ? "allow" : "deny");
 
 describe("an avoid or wait holds over a later private answer, whatever lies between", () => {
@@ -54,15 +54,18 @@ describe("an avoid or wait holds over a later private answer, whatever lies betw
   });
 });
 
-describe("later means the entry's time, not its place in the files", () => {
+// Fifth review of 2026-12-27 (H2): a line's time is the host's clock, and a clock put back made a later avoid the older line.
+describe("a pass lifts a hold only when it is later by its time and by its place in the files", () => {
   it("an avoid one minute old written before a proceed an hour old: held", () => {
     writeFileSync(join(home, LEDGER_FILE), lines([e(1, { verdict: "avoid" }), e(60, { verdict: "proceed" })]));
     expect(decide()).toBe("deny");
   });
 
-  it("a proceed one minute old in the previous file and an avoid an hour old in the current one: allowed", () => {
+  it("a proceed one minute old in the previous file and an avoid an hour old in the current one: held, until it is asked again", () => {
     writeFileSync(join(home, LEDGER_PREVIOUS_FILE), lines([e(1, { verdict: "proceed" })]));
     writeFileSync(join(home, LEDGER_FILE), lines([e(60, { verdict: "avoid" })]));
+    expect(decide()).toBe("deny");
+    writeFileSync(join(home, LEDGER_FILE), lines([e(60, { verdict: "avoid" }), e(0, { verdict: "proceed" })]));
     expect(decide()).toBe("allow");
   });
 

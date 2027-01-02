@@ -83,3 +83,9 @@ export async function countFixedAdvisories(net: UpgradeNet, ecosystem: UpgradeEc
   const aliases = await osvAliases(net, ecosystem, name, version);
   return aliases ? countAliasGroups(ids, aliases) : ids.length;
 }
+
+/**
+ * The advisories `ids` that still affect the target `version` (advisories_remaining), one per
+ * vulnerability, counted as the fixed ones are, from the target's own OSV.dev record (F-UI-2).
+ */
+export const countRemainingAdvisories = countFixedAdvisories;

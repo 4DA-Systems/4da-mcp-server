@@ -270,7 +270,7 @@ describe("the other numbers the docs state", () => {
     expect(hookConst("READ_BUDGET_MS")).toBe(2000);
     expect(hookConst("WALL_LIMIT_MS")).toBe(5000);
     expect(hookConst("WORKER_ABOVE_CHARS")).toBe(8 * 1024);
-    expect(section).toContain("2 s of reading from its start, and a 5 s wall clock for a payload over 8 KB");
+    expect(section).toContain("2 s of reading from its start, and a 5 s wall clock for every Edit, MultiEdit and Write of a manifest or of a package manager's configuration file, every command that names an install, and every payload over 8 KB");
     expect(hookConst("MAX_INPUT_CHARS")).toBe(8 * MB);
     expect(hookConst("MAX_PARSE_CHARS")).toBe(64 * MB);
     expect(section).toContain("A payload over 8 MB that does not parse, or one over 64 MB, is not read whole and is held like a failure of the hook:");
@@ -283,18 +283,29 @@ describe("the other numbers the docs state", () => {
     expect(hookConst("MAX_CONSTRAINT_CHARS")).toBe(1000);
     expect(hookConst("MAX_KEY_CHARS")).toBe(600);
     expect(hookConst("MAX_NESTING")).toBe(100);
+    expect(hookConst("MAX_JSON_NESTING")).toBe(1000);
+    expect(hookConst("MAX_NUMBER_DIGITS")).toBe(4300);
     expect(hookConst("MAX_MANIFEST_BYTES")).toBe(8 * MB);
     expect(hookConst("MAX_ACCOUNT_CHARS")).toBe(2 * MB);
     expect(hookConst("MAX_LEDGER_BYTES")).toBe(4 * MB);
     expect(hookConst("MAX_ENTRIES_PER_PACKAGE")).toBe(5000);
     expect(section).toContain(
-      "a requirement or manifest line over 64 KB, a version over 80 characters, a range or constraint over 1,000, an `npm pkg set` key over 600, TOML nested more than 100 levels, a manifest on disk or after the edit over 8 MB",
+      "a requirement or manifest line over 64 KB, a version over 80 characters, a range or constraint over 1,000, an `npm pkg set` key over 600, TOML nested more than 100 levels, a `package.json` nested more than 1,000, a whole number of more than 4,300 digits in a `Cargo.toml` or `pyproject.toml`, a manifest on disk or after the edit over 8 MB",
     );
     expect(section).toContain("a command over 2 MB that names an install, a ledger file over 4 MB or with more than 5,000 entries for one package");
     expect(hookConst("MAX_WRAPS")).toBe(3);
     expect(section).toContain("(at most three deep)");
     expect(hookConst("LEDGER_WINDOW_MS")).toBe(24 * 60 * 60 * 1000);
     expect(section).toContain("The hook reads the answers of the last 24 hours");
+    // Review of 2026-12-27 (F3, F5, F7; pinned by a1227-hook-range-window) and F6, which is documented.
+    expect(hookConst("LATEST_WINDOW_MS")).toBe(60 * 60 * 1000);
+    expect(section).toContain("An `avoid` or `wait` holds for all of them. A `proceed` or `review` for `latest`, which a name alone needs, or for a range, bounded or not, counts for one hour");
+    expect(section).toContain("So does one for an exact PyPI version");
+    expect(section).toContain("A `proceed` or `review` for one release clears no range");
+    for (const words of [section, text("SECURITY.md").replace(/\s+/g, " ").replace(/\*\*/g, "")]) {
+      expect(words).toContain("that repository's `node_modules/.bin` first, and a `node` there runs in the hook's place");
+      expect(words).toContain("start Claude Code from a plain shell");
+    }
   });
 });
 

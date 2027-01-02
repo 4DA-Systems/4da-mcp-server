@@ -76,7 +76,7 @@ export function samePackage(a: string, b: string): boolean {
 
 /** The released version a registry row announces ("npm: react v19.3.0" → "19.3.0"), if any. */
 export function registryVersionFromTitle(title: string): string | null {
-  const versions = title.match(/\bv?\d+\.\d+(?:\.\d+)?(?:[-+][0-9A-Za-z.-]+)?\b/g);
+  const versions = title.match(/\bv?\d+\.\d+(?:\.\d+)?(?:[-+][0-9A-Za-z.-]{1,300})?\b/g);
   if (!versions || versions.length === 0) return null;
   return versions[versions.length - 1].replace(/^v/, "");
 }

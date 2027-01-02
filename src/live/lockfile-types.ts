@@ -4,6 +4,7 @@
  * lockfile-parsers-pygo.ts and js-lockfile-readers.ts.
  */
 
+import type { EnvExpanded } from "./env-text.js";
 import type { PrivateIndexEntry } from "./private-packages.js";
 
 /** One installed copy of a package. `dev` is undefined when the lockfile does not say. */
@@ -63,14 +64,28 @@ export interface VersionSource {
   /**
    * PyPI: requirements files whose `--index-url`, extra index or find-links location is not public,
    * with the option: pip may fetch any name of that install from it (pre-publish round 10, W4).
+   * `indexUnknown`: set instead when an include of the file was not read, so the index is not known
+   * (the whole reason; `setting` is then the include). `through`: set when the file wrote the location with a
+   * `${NAME}` read from this server's environment; `registry` is then the location as written, and this holds
+   * what it reads as here for the declared-mirror decision only (PrivateIndexEntry.through). `unrecordedOnly`: the
+   * option says nothing of a package whose index the lockfile records; it stands for one that is not installed yet (a
+   * source a Pipfile.lock lists, with no Pipfile beside it).
    */
-  registryWide?: Array<{ file: string; registry: string; setting: string }>;
+  registryWide?: Array<{ file: string; registry: string; setting: string; indexUnknown?: string; through?: EnvExpanded; unrecordedOnly?: true }>;
+  /**
+   * PyPI: the include files read (or looked for, inside the folder this server reads) for their
+   * index options, beyond `source` and `extraSources`: a change to any of them changes which names
+   * are private, so the resolution watches them (resolveGroupSteps).
+   */
+  inputs?: string[];
   /**
    * PyPI: every file read records the index each package came from (uv.lock, poetry.lock,
    * Pipfile.lock), so the configured indexes need not be judged for them. Not set when a pdm.lock
    * (which records none) or a requirements file was read (R8, B4).
    */
   indexRecorded?: true;
+  /** PyPI: what a requirements file here that is damaged, or the files beside one past its size, say of where names come from (HeardNames). */
+  heard?: HeardNames;
   /**
    * npm aliases the lockfile installs at the top level: the name the manifest
    * declares (`my-lodash`) to the registry package it is (`lodash`).
@@ -146,10 +161,16 @@ export interface LockfileProblem {
   /** Set for a requirements include refused because it points outside the project (B-11): a policy, not damage. */
   refused?: true;
   /**
-   * Set when the file holds git merge-conflict markers: it was not read at all, and coverage lists
+   * Set when the file holds git merge-conflict markers: it was not read (but see `agreed`), and coverage lists
    * it as not scanned (reason `merge_conflict`), never as unreadable or partial.
    */
   mergeConflict?: true;
+  /**
+   * Set with `mergeConflict` where `error` says what was read of the file: for a requirements file whose sides were read each
+   * by itself, how many pins both agree on (those were checked, and what the sides pin differently was not); for a settings
+   * file, 1.
+   */
+  agreed?: number;
   /**
    * Set when the file was read whole but not compared with the package.json files that declare
    * its dependencies (a declared name with no entry may be a workspace member, and the member list
@@ -194,6 +215,22 @@ export function unreadableReason(error: unknown): string {
   return `could not be read (${error instanceof Error ? error.message.slice(0, 160) : String(error).slice(0, 160)})`;
 }
 
+/** What a folder's files say of names when one of them is not read as its tool reads it: for withholding them, never for a version to check. */
+export interface HeardNames {
+  /** The file that is not read, why (completing "<file> ..."), and what to do. */
+  file: string;
+  reason: string;
+  remedy: string;
+  /** The packages they take from a source that is not public. */
+  entries: PrivateIndexEntry[];
+  /** Every package they name. */
+  names: string[];
+  /** The requirements options that make each of those private. */
+  wide: NonNullable<VersionSource["registryWide"]>;
+  /** More text is in them than is read through: any PyPI name may be one of theirs. */
+  past?: true;
+}
+
 export type SourceKind = "lockfile" | "manifest" | "declared_ranges";
 
 export function emptySource(): VersionSource {
@@ -233,7 +270,7 @@ export function found(
   instances: InstanceSet | PackageInstance[],
   source: string,
   kind: SourceKind,
-  extra: Pick<VersionSource, "extraSources" | "ranges" | "direct" | "uncheckable" | "aliases" | "unpinned" | "problems" | "privateIndex" | "extraIndexes" | "registryWide" | "indexRecorded" | "declared" | "scopeGraded"> = {},
+  extra: Pick<VersionSource, "extraSources" | "ranges" | "direct" | "uncheckable" | "aliases" | "unpinned" | "problems" | "privateIndex" | "extraIndexes" | "registryWide" | "inputs" | "indexRecorded" | "declared" | "scopeGraded"> = {},
 ): VersionSource {
   return {
     versions,

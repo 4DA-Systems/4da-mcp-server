@@ -18,13 +18,16 @@
  */
 
 import { createHash } from "node:crypto";
-import * as fs from "node:fs";
 import * as path from "node:path";
 import { callMemo } from "../call-budget.js";
 import { stripTrailingCommas } from "./bun-lockfile.js";
 import { exactVersion, MAX_LOCKFILE_LINE, parsePnpmKey, pnpmEntryIdentities, pnpmKeyRef, textLines, yarnBlockVersion, yarnPackageName } from "./js-lockfile-readers.js";
 import { expandWorkspaces, MAX_MEMBER_MANIFESTS, readManifestDeclarations, type ManifestDeclarations } from "./js-manifests.js";
 import { packageNameFromNodeModulesPath, parseCargoLockPackages, resolveInstallPath } from "./lockfile-parsers.js";
+import { projectReadFileSync, projectStatSync } from "../project-fs.js";
+import { pushTo } from "./push-to.js";
+import { cutText, MAX_NAME_LENGTH, nameTooLong, versionTooLong } from "./release-length.js";
+import { withoutEnd } from "../text-runs.js";
 
 export type LockfileFormat = "package-lock" | "pnpm" | "yarn" | "yarn-berry" | "bun" | "cargo";
 
@@ -79,7 +82,7 @@ interface ManifestStamp {
 
 function manifestHash(file: string): string | null {
   try {
-    return createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+    return createHash("sha256").update(projectReadFileSync(file)).digest("hex");
   } catch {
     return null;
   }
@@ -119,7 +122,7 @@ export function lockfileFormatOf(file: string): LockfileFormat | null {
   if (hit?.index) return hit.index.format;
   return callMemo(`lockfile-format:${sig}:${file}`, () => {
     try {
-      return lockfileFormat(file, fs.readFileSync(file, "utf-8"));
+      return lockfileFormat(file, projectReadFileSync(file, "utf-8"));
     } catch {
       return null;
     }
@@ -132,11 +135,25 @@ export function lockfileFormatOf(file: string): LockfileFormat | null {
 
 /** Entries (or lines) indexed between two yields to the event loop. */
 const INDEX_STEP = 2_000;
-/** Lockfiles whose index is kept; the least recently used is dropped past this. */
-const MAX_CACHED_INDEXES = 8;
+/**
+ * Lockfiles whose index is kept: the 8 most recently used whatever their size, and beyond those as many more as
+ * hold MAX_EXTRA_EDGES parent edges between them all, 64 indexes at most. The least recently used is dropped first.
+ * Eight alone was one fewer than a plan needs: a row names up to 10 projects, so with more than 8 lockfiles every
+ * row read and parsed its lockfiles again (review C2 of 2026-12-27, F6: 700 direct packages with an advisory each
+ * in 40 projects held a plan for 6.3 s). Many small lockfiles cost little to keep; a few very large ones are held
+ * to the 8 there were.
+ */
+export const INDEX_CACHE = { always: 8, most: 64, extraEdges: 400_000 };
 
 /** child key -> its parent edges, in the order the lockfile lists them; a yarn.lock's also resolves declarations (ParentIndex.resolve). */
-type EdgeMap = Map<string, ParentEdge[]> & { resolve?: ParentIndex["resolve"]; manifests?: ManifestStamp[] };
+type EdgeMap = Map<string, ParentEdge[]> & { resolve?: ParentIndex["resolve"]; manifests?: ManifestStamp[]; declarations?: number };
+/**
+ * What one declaration that a Yarn index keeps for `resolve` weighs in the cache, in parent edges. Weighed by their
+ * edges alone, 64 yarn.lock files of 20,000 entries with no dependency between them weighed nothing and were all
+ * kept: 732 MB, where the 8 kept before held 92 MB (review E2 of 2026-12-27, F5). That is about 570 bytes a
+ * declaration, and an edge of a package-lock.json is about 120.
+ */
+export const DECLARATION_WEIGHT = 4;
 /** Builds an EdgeMap, yielding every INDEX_STEP units of work. */
 type IndexBuild = Generator<void, EdgeMap, void>;
 
@@ -145,8 +162,15 @@ const childKey = (name: string, version: string) => `${name}\0${version}`;
 function push(map: EdgeMap, name: string, version: string, edge: ParentEdge): void {
   const key = childKey(name, version);
   const list = map.get(key);
-  if (list) list.push(edge);
-  else map.set(key, [edge]);
+  const read = readableParent(edge);
+  if (list) list.push(read);
+  else map.set(key, [read]);
+}
+
+/** A parent whose version no registry has (release-length.ts) is named without it, so nothing is looked up for it either. */
+function readableParent(edge: ParentEdge): ParentEdge {
+  if (!nameTooLong(edge.parent) && !versionTooLong(edge.parentVersion)) return edge;
+  return { ...edge, parent: cutText(edge.parent, MAX_NAME_LENGTH), parentVersion: null };
 }
 
 function indexOf(format: LockfileFormat, edges: EdgeMap): ParentIndex {
@@ -178,7 +202,7 @@ function signature(file: string): string | null {
 
 function statSignature(file: string): string | null {
   try {
-    const st = fs.statSync(file);
+    const st = projectStatSync(file);
     return `${st.mtimeMs}:${st.ctimeMs}:${st.size}`;
   } catch {
     return null;
@@ -189,7 +213,7 @@ function statSignature(file: string): string | null {
 function startBuild(file: string): { format: LockfileFormat; build: IndexBuild } | null {
   let content: string;
   try {
-    content = fs.readFileSync(file, "utf-8");
+    content = projectReadFileSync(file, "utf-8");
   } catch {
     return null;
   }
@@ -218,6 +242,8 @@ function startBuild(file: string): { format: LockfileFormat; build: IndexBuild }
 interface Cached {
   sig: string;
   index: ParentIndex | null;
+  /** What the index weighs in the cache: the parent edges it holds, and a Yarn index's declarations (DECLARATION_WEIGHT each). */
+  edges: number;
 }
 const cache = new Map<string, Cached>();
 const building = new Map<string, { sig: string; done: Promise<ParentIndex | null> }>();
@@ -234,11 +260,36 @@ export function clearLockfileParentCache(): void {
   building.clear();
 }
 
-function remember(file: string, sig: string, index: ParentIndex | null): ParentIndex | null {
+function remember(file: string, sig: string, built: { index: ParentIndex; edges: number } | null): ParentIndex | null {
   cache.delete(file);
-  cache.set(file, { sig, index });
-  while (cache.size > MAX_CACHED_INDEXES) cache.delete(cache.keys().next().value!);
-  return index;
+  cache.set(file, { sig, index: built?.index ?? null, edges: built?.edges ?? 0 });
+  let held = 0;
+  for (const kept of cache.values()) held += kept.edges;
+  while (cache.size > INDEX_CACHE.most || (cache.size > INDEX_CACHE.always && held > INDEX_CACHE.extraEdges)) {
+    const oldest = cache.keys().next().value!;
+    held -= cache.get(oldest)!.edges;
+    cache.delete(oldest);
+  }
+  return built?.index ?? null;
+}
+
+/** How many lockfile indexes are kept now (tests). */
+export function cachedLockfileIndexes(): number {
+  return cache.size;
+}
+
+/** The parent edges the kept indexes hold between them (tests). */
+export function cachedLockfileEdges(): number {
+  let held = 0;
+  for (const kept of cache.values()) held += kept.edges;
+  return held;
+}
+
+/** An index with what it weighs. */
+function weighed(format: LockfileFormat, edges: EdgeMap): { index: ParentIndex; edges: number } {
+  let count = (edges.declarations ?? 0) * DECLARATION_WEIGHT;
+  for (const list of edges.values()) count += list.length;
+  return { index: indexOf(format, edges), edges: count };
 }
 
 function cachedFor(file: string, sig: string): Cached | null {
@@ -268,15 +319,15 @@ export async function prepareLockfileParents(file: string): Promise<ParentIndex 
   if (running && running.sig === sig) return running.done;
   const done = (async () => {
     const started = startBuild(file);
-    let index: ParentIndex | null = null;
+    let built: { index: ParentIndex; edges: number } | null = null;
     if (started) {
       try {
-        index = indexOf(started.format, await runYielding(started.build));
+        built = weighed(started.format, await runYielding(started.build));
       } catch {
-        index = null;
+        built = null;
       }
     }
-    return remember(file, sig, index);
+    return remember(file, sig, built);
   })().finally(() => {
     if (building.get(file)?.done === done) building.delete(file);
   });
@@ -291,15 +342,15 @@ export function lockfileParentIndex(file: string): ParentIndex | null {
   const hit = cachedFor(file, sig);
   if (hit) return hit.index;
   const started = startBuild(file);
-  let index: ParentIndex | null = null;
+  let built: { index: ParentIndex; edges: number } | null = null;
   if (started) {
     try {
-      index = indexOf(started.format, runSync(started.build));
+      built = weighed(started.format, runSync(started.build));
     } catch {
-      index = null;
+      built = null;
     }
   }
-  return remember(file, sig, index);
+  return remember(file, sig, built);
 }
 
 /** The parents of `name@version` in one lockfile, or null when the file is unreadable or not supported. */
@@ -504,7 +555,7 @@ function* pnpmIndex(content: string): IndexBuild {
       } else if (indent === 4 && parent) {
         inDeps = /^(?:dependencies|optionalDependencies):$/.test(text);
       } else if (indent === 6 && parent && inDeps) {
-        const m = /^(?:'([^']+)'|"([^"]+)"|([^\s:'"]+)):\s*(.+)$/.exec(text);
+        const m = /^(?:'([^']+)'|"([^"]+)"|([^\s:'"]+)):\s*(?!\s)(.+)$/.exec(text);
         if (m) add(installs(m[1] ?? m[2] ?? m[3], m[4]), { parent: parent[0], parentVersion: parent[1], range: null, local: false });
       }
       continue;
@@ -526,7 +577,7 @@ function* pnpmIndex(content: string): IndexBuild {
     if (!inDeps || importer === null) continue;
     // A dependency of the project itself: v5 `name: 1.2.3`, v6/v9 `name:` + `specifier:` + `version:`.
     if (indent === depIndent + 2) {
-      const m = /^(?:'([^']+)'|"([^"]+)"|([^\s:'"]+)):(?:\s+(.*))?$/.exec(text);
+      const m = /^(?:'([^']+)'|"([^"]+)"|([^\s:'"]+)):(?:\s+(?!\s)(.*))?$/.exec(text);
       pendingDep = m ? m[1] ?? m[2] ?? m[3] : null;
       importerSpecifier = null;
       if (pendingDep && m?.[4]) {
@@ -534,9 +585,9 @@ function* pnpmIndex(content: string): IndexBuild {
         pendingDep = null;
       }
     } else if (indent === depIndent + 4 && pendingDep) {
-      const spec = /^specifier:\s*(.+)$/.exec(text);
+      const spec = /^specifier:\s*(?!\s)(.+)$/.exec(text);
       if (spec) importerSpecifier = spec[1].replace(/^['"]|['"]$/g, "");
-      const ver = /^version:\s*(.+)$/.exec(text);
+      const ver = /^version:\s*(?!\s)(.+)$/.exec(text);
       if (ver) {
         add(installs(pendingDep, ver[1]), { parent: importer, parentVersion: null, range: importerSpecifier, local: true, dir: importer, section: importerSection });
         pendingDep = null;
@@ -645,6 +696,7 @@ function* yarnIndex(content: string, dir?: string): IndexBuild {
   }
   const out: EdgeMap = new Map();
   if (dir !== undefined) out.manifests = stamps;
+  out.declarations = resolved.size;
   out.resolve = (name, spec) => {
     const hit = resolved.get(`${name}@${spec.trim().replace(/^npm:/, "")}`);
     if (hit) return hit.version;
@@ -704,7 +756,7 @@ function yarnManifests(dir: string, blocks: YarnBlock[], stamps: ManifestStamp[]
   const dirs = berry.length > 0 ? berry : expandWorkspaces(dir, root.workspaces).dirs;
   const out = [{ rel: ".", manifest: root }];
   for (const raw of [...new Set(dirs)].slice(0, MAX_MEMBER_MANIFESTS)) {
-    const rel = raw.replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+$/, "");
+    const rel = withoutEnd(raw.replace(/\\/g, "/").replace(/^\.\//, ""), "/");
     if (rel === "" || rel === "." || path.isAbsolute(rel) || /^[A-Za-z]:/.test(rel) || rel.split("/").includes("..")) continue;
     const memberFile = path.join(dir, rel, "package.json");
     stamps.push({ file: memberFile, hash: manifestHash(memberFile) });
@@ -758,7 +810,9 @@ function* bunIndex(lock: BunLock): IndexBuild {
     if (names.size === 0) continue;
     const segs = segments(key);
     for (const dep of names) {
-      const range = deps?.[dep] ?? opt?.[dep] ?? peer?.[dep];
+      // Own keys of each: a `constructor` listed only under optional or peer was read from `dependencies`' prototype (review 9).
+      const own = (o: unknown) => (isRecord(o) && Object.hasOwn(o, dep) ? o[dep] : undefined);
+      const range = own(deps) ?? own(opt) ?? own(peer);
       if (typeof range !== "string") continue;
       const at = resolve(segs, dep);
       const installed = at ? entryOf(at)?.version : undefined;
@@ -800,8 +854,7 @@ export function bunParents(lock: BunLock, name: string, version: string): Parent
 function* cargoIndex(content: string): IndexBuild {
   const packages = parseCargoLockPackages(content);
   const versionsOf = new Map<string, string[]>();
-  for (const p of packages) versionsOf.set(p.name, [...(versionsOf.get(p.name) ?? []), p.version]);
-  const cargoWritten = packages.some((p) => p.source !== null);
+  for (const p of packages) pushTo(versionsOf, p.name, p.version);
   const out: EdgeMap = new Map();
   let n = 0;
   for (const pkg of packages) {
@@ -811,7 +864,8 @@ function* cargoIndex(content: string): IndexBuild {
       const versions = versionsOf.get(depName) ?? [];
       const resolved = depVersion ?? (versions.length === 1 ? versions[0] : null);
       if (resolved === null) continue;
-      const local = cargoWritten && pkg.source === null;
+      // Local code, as resolveRust has it (lockfile-parsers.ts): in every lockfile, one of local crates only too.
+      const local = pkg.source === null;
       push(out, depName, resolved, { parent: pkg.name, parentVersion: local ? null : pkg.version, range: null, local });
     }
   }

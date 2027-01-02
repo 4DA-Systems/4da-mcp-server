@@ -16,6 +16,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as os from "node:os";
 import * as path from "node:path";
+import { createRequire, syncBuiltinESMExports } from "node:module";
 import Database from "./helpers/sqlite-database.js";
 
 // Every read of a file is counted, so a test can hold the lockfile to one read.
@@ -23,11 +24,26 @@ const reads = vi.hoisted(() => new Map<string, number>());
 vi.mock("node:fs", async (importOriginal) => {
   const real = await importOriginal<typeof import("node:fs")>();
   const readFileSync = ((file: unknown, ...rest: unknown[]) => {
-    reads.set(String(file), (reads.get(String(file)) ?? 0) + 1);
+    if (typeof file !== "number") reads.set(String(file), (reads.get(String(file)) ?? 0) + 1);
     return (real.readFileSync as (...a: unknown[]) => unknown)(file, ...rest);
   }) as typeof real.readFileSync;
   return { ...real, default: { ...real, readFileSync }, readFileSync };
 });
+// A project file is read through its descriptor (audit 2026-12-22, review B, B5: readRegularFile, an openSync): node's own
+// fs is patched for that (the mock above does not reach every module's namespace import), and restored after each test.
+const nodeFs = createRequire(import.meta.url)("node:fs") as typeof import("node:fs");
+const realOpenSync = nodeFs.openSync;
+function countOpens(): void {
+  nodeFs.openSync = ((file: unknown, ...rest: unknown[]) => {
+    if (typeof file === "string") reads.set(file, (reads.get(file) ?? 0) + 1);
+    return (realOpenSync as (...a: unknown[]) => number)(file, ...rest);
+  }) as typeof nodeFs.openSync;
+  syncBuiltinESMExports();
+}
+function stopCountingOpens(): void {
+  nodeFs.openSync = realOpenSync;
+  syncBuiltinESMExports();
+}
 const fs = await import("node:fs");
 
 const { LiveCache } = await import("../live/cache.js");
@@ -101,16 +117,19 @@ let priorOffline: string | undefined;
 beforeEach(() => {
   priorOffline = process.env.FOURDA_OFFLINE;
   delete process.env.FOURDA_OFFLINE;
-  dir = fs.mkdtempSync(path.join(os.tmpdir(), "4da-r6-perf-"));
+  // The real path, so the opens counted by path are the ones made (on macOS os.tmpdir() is under /var, a link).
+  dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "4da-r6-perf-")));
   ADVISORIES = {};
   NPM = {};
   REQUESTS = [];
   reads.clear();
+  countOpens();
   clearLockfileParentCache();
   stubNetwork();
 });
 
 afterEach(() => {
+  stopCountingOpens();
   vi.unstubAllGlobals();
   if (priorOffline === undefined) delete process.env.FOURDA_OFFLINE;
   else process.env.FOURDA_OFFLINE = priorOffline;
@@ -205,9 +224,12 @@ describe("the event loop is given back during long cached work", () => {
   it("concurrent workers that are due share one turn, and a timer runs between turns", async () => {
     let fired = 0;
     const timer = setInterval(() => fired++, 0);
-    const busyUntil = Date.now() + 200;
+    // A fixed amount of work, not a stretch of the clock: 4 workers x 40 spins of 2 ms is 320 ms of work, and a slice
+    // is due every 15 ms, so the loop gets some 14 turns or more however slowly the work runs. Counted against the
+    // clock ("busy for 200 ms"), a runner that gave this process two turns in those 200 ms failed the test with
+    // nothing wrong (CI's macOS leg on 3005fe8, 2026-12-27: 2 timers fired where more than 4 were expected).
     const worker = async () => {
-      while (Date.now() < busyUntil) {
+      for (let i = 0; i < 40; i++) {
         const spin = performance.now() + 2;
         while (performance.now() < spin);
         await yieldIfDue();

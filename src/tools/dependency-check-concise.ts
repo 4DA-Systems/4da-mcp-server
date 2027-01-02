@@ -13,6 +13,7 @@
  */
 
 import type { RangeCheck } from "./dependency-check-versions.js";
+import { isNameFinding } from "./dependency-check-reason.js";
 import type { Signal, Verdict } from "./dependency-check-signals.js";
 
 export type DependencyCheckFormat = "concise" | "detailed";
@@ -65,7 +66,10 @@ export function conciseItem(item: DetailedItem): Record<string, unknown> {
     required_minimums_affected?: unknown;
   } | null;
   const rc = item.range_check;
-  const safe = rc
+  // A finding against the name (name_check review or avoid) names no release to write: `safe` is what
+  // the summary tells an agent to write for an item that is not proceed (dependency-check-reason.ts).
+  const nameFinding = isNameFinding(item.signals);
+  const safe = rc && !nameFinding
     ? {
         range: rc.range,
         smallest: rc.smallest_safe_in_range,

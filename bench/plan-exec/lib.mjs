@@ -834,9 +834,68 @@ function scanCompleteByWords(scan) {
   return byRule && (coverage.lockfiles_not_scanned ?? 0) === 0 && !/\bSTALE\b/.test(said) && !otherGap.test(said);
 }
 
+/**
+ * What a plan's own words ask of its caller (run.mjs fullPlan follows them): another call while its
+ * vulnerability data is incomplete or a row says to call upgrade_planner again now (a check that did not
+ * finish in the call), after a minute when a row says "in a minute" (a lookup failed or a rate limit
+ * refused it). A row that says to call again after the user changes something ("then call", "and call",
+ * "once it reads") asks nothing of a harness that changes nothing. Counts the rows that still say NOT
+ * CHECKED, and those that say to call again.
+ */
+const CALL_AGAIN = /(?<!\b(?:then|and) )\bcall upgrade_planner again\b(?! once\b)/i;
+const CALL_AGAIN_IN_A_MINUTE = /\bcall upgrade_planner again in a minute\b/i;
+export function planCallAdvice(plan) {
+  const rows = plan?.recommendations ?? [];
+  const says = (re) => rows.filter((row) => (row.reasons ?? []).some((x) => re.test(x))).length;
+  const callAgain = says(CALL_AGAIN);
+  return {
+    again: plan?.vulnerabilityDataAvailable === false || callAgain > 0,
+    wait_ms: says(CALL_AGAIN_IN_A_MINUTE) > 0 ? 60_000 : 0,
+    not_checked: says(/\bNOT CHECKED\b/),
+    call_again: callAgain,
+  };
+}
+
+/**
+ * Whether an answer is the product's own words for a whole call that ran out of its time: an error whose text
+ * says it "did not finish within" its budget and to "make the same call again" (call_budget_exceeded).
+ */
+export function wholeCallTimedOut(r) {
+  const j = r?.json;
+  return r?.isError === true && j?.call_budget_exceeded === true && /\bdid not finish within\b[\s\S]*\bmake the same call again\b/.test(String(j.error ?? ""));
+}
+
+/** At most this many upgrade_planner calls per project. */
+export const PLAN_CALLS_MAX = 6;
+
+/**
+ * The whole plan, called again as the product itself advises, at most PLAN_CALLS_MAX calls: while its vulnerability
+ * data is incomplete, while a row says to call upgrade_planner again (after a minute when a row says so), and after
+ * a whole call that ran out of its time (P4, D4: its answer says to make the same call again; counted in
+ * `timedOut`). The last allowed call timing out throws, as does any other error. `call` makes one call; `wait`
+ * waits (injected by the tests).
+ */
+export async function planAsAdvised(call, wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))) {
+  let advice = null;
+  let timedOut = 0;
+  for (let attempt = 1; ; attempt++) {
+    if (advice?.wait_ms) await wait(advice.wait_ms);
+    const r = await call();
+    if (wholeCallTimedOut(r)) {
+      timedOut++;
+      if (attempt >= PLAN_CALLS_MAX) throw new Error(`upgrade_planner's last allowed call (${attempt} of ${PLAN_CALLS_MAX}) ran out of its time: ${String(r.text ?? "").slice(0, 300)}`);
+      advice = null;
+      continue;
+    }
+    if (r.isError || !r.json) throw new Error(`upgrade_planner failed: ${String(r.text ?? "").slice(-600)}`);
+    advice = planCallAdvice(r.json);
+    if (!advice.again || attempt >= PLAN_CALLS_MAX) return { r, calls: attempt, timedOut, notChecked: advice.not_checked, callAgain: advice.call_again };
+  }
+}
+
 /** Totals over per-project results (run.mjs writes one per project). */
 export function totals(projects) {
-  const t = { projects: projects.length, errored: 0, steps: 0, steps_run: 0, steps_failed: 0, steps_refused: 0, steps_without_effect: 0, steps_lowering: 0, steps_lowering_earlier: 0, advisories_before: 0, advisories_after: 0, vulnerable_copies_before: 0, predicted_remaining: 0, remaining: 0, vulnerable_copies_after: 0, planned_but_remained: 0, new_vulnerable_copies: 0, order_sources: {}, attributions: {} };
+  const t = { projects: projects.length, errored: 0, steps: 0, steps_run: 0, steps_failed: 0, steps_refused: 0, steps_without_effect: 0, steps_lowering: 0, steps_lowering_earlier: 0, advisories_before: 0, advisories_after: 0, vulnerable_copies_before: 0, predicted_remaining: 0, remaining: 0, vulnerable_copies_after: 0, planned_but_remained: 0, new_vulnerable_copies: 0, plan_calls: 0, plan_calls_timed_out: 0, rows_not_checked_at_end: 0, order_sources: {}, attributions: {} };
   for (const p of projects) {
     if (p.error) {
       t.errored++;
@@ -851,6 +910,11 @@ export function totals(projects) {
     // The plan's claims the rescan contradicts: copies a step was for that stayed, and copies the run brought in.
     t.planned_but_remained += p.prediction.planned_but_remained?.length ?? 0;
     t.new_vulnerable_copies += p.prediction.new_vulnerable_copies ?? 0;
+    // How many upgrade_planner calls the plan took (the product's own advice to call again is followed), and the
+    // rows that still said NOT CHECKED at the end (their steps held): reported, never gated.
+    t.plan_calls += p.plan_calls ?? 0;
+    t.plan_calls_timed_out += p.plan_calls_timed_out ?? 0;
+    t.rows_not_checked_at_end += p.rows_not_checked_at_end ?? 0;
   }
   t.net_cleared_ratio = t.advisories_before > 0 ? Math.trunc(((t.advisories_before - t.advisories_after) / t.advisories_before) * 10_000) / 10_000 : null;
   return t;

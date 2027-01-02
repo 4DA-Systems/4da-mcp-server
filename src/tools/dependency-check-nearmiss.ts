@@ -47,7 +47,7 @@
  * PyPI's rule, from its own bundled list, is dependency-check-nearmiss-pypi.ts.
  */
 
-import { clockSkewWords, type HostClockSkew } from "../live/host-clock.js";
+import { clockRemedyWords, clockSkewWords, type HostClockSkew } from "../live/host-clock.js";
 import type { WeeklyDownloads } from "../live/npm-downloads.js";
 import { POPULAR_NPM } from "../live/popular-npm.js";
 import { closestPopularNpm, editDistance } from "./dependency-check-malicious.js";
@@ -151,7 +151,7 @@ export function nameCheckSignal(input: {
   if (young) weak.push(afterNow ? dated : `it was first published ${ageDays} day${ageDays === 1 ? "" : "s"} ago`);
   // An age that was not judged establishes nothing: the name may be days old.
   if (doubted) weak.push(`its first publish is dated ${input.createdAt}, and its age was not judged: ${clockSkewWords(doubted, input.now.toISOString())}`);
-  const askAgain = doubted ? " Set the host's clock and ask again." : "";
+  const askAgain = doubted ? ` ${clockRemedyWords(doubted)}.` : "";
 
   const value = {
     near_miss_of: nearMiss.of,

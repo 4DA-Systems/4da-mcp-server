@@ -15,13 +15,13 @@
  * package or its requirement on the package cannot be read, or a value is not a plain token.
  */
 
-import * as fs from "node:fs";
 import * as path from "node:path";
-import { pushAll } from "../array-utils.js";
+import { callMemo } from "../call-budget.js";
 import { normalizePythonName } from "./lockfile-parsers-pygo.js";
-import { pythonSpecAdmits } from "./pygo-parents.js";
+import { pythonSpecAdmits, uvEntries } from "./pygo-parents.js";
 import { escapedNameLabel, isPlainName, isShellSafeName, isShellSafeVersion } from "./shell-safe.js";
 import { readTextFile } from "./text-file.js";
+import { projectExists } from "../project-fs.js";
 
 export type PyprojectFix = { command: string; refresh: true } | { instruction: string };
 
@@ -52,49 +52,62 @@ function subTable(block: string, header: string): string | null {
   return end < 0 ? rest : rest.slice(0, end);
 }
 
-/** `{ name = "x", specifier = "..." }` entries of `name` in a TOML text; null when one names it without a specifier. */
-function entriesOf(text: string, name: string, where: string, plain = true): UvRequirement[] | null {
-  const want = normalizePythonName(name);
-  const out: UvRequirement[] = [];
-  for (const m of text.matchAll(/\{\s*name\s*=\s*"([^"]+)"([^}]*)\}/g)) {
-    if (normalizePythonName(m[1]) !== want) continue;
-    const specifier = /\bspecifier\s*=\s*"([^"]*)"/.exec(m[2])?.[1];
-    if (specifier === undefined) return null;
-    out.push({ specifier, where, plain });
+/** The `{ name = "x", specifier = "..." }` entries of a TOML text by package: each one's specifiers, null for a name with an entry that has none. */
+type SpecifiersByName = Map<string, string[] | null>;
+function specifiersOf(text: string): SpecifiersByName {
+  const out: SpecifiersByName = new Map();
+  for (const m of uvEntries(text)) {
+    const name = normalizePythonName(m.name);
+    const specifier = /\bspecifier\s*=\s*"([^"]*)"/.exec(m.rest)?.[1];
+    const had = out.get(name);
+    if (specifier === undefined) out.set(name, null);
+    else if (had) had.push(specifier);
+    else if (had === undefined) out.set(name, [specifier]);
   }
   return out;
 }
 
-/** What the project at `projectDir` requires of `name`, from its uv.lock; null when that cannot be read. */
-function uvRequirements(projectDir: string, name: string): UvRequirement[] | null {
-  let content: string;
-  try {
-    content = readTextFile(path.join(projectDir, "uv.lock"));
-  } catch {
-    return null;
-  }
-  const root = rootBlock(content);
-  if (!root) return null;
-  const out: UvRequirement[] = [];
+/** What the project itself requires, section by section, as its uv.lock records it. */
+type UvSections = Array<{ where: string; plain: boolean; specifiers: SpecifiersByName }>;
+
+function uvSections(root: string): UvSections {
+  const out: UvSections = [];
   const dist = subTable(root, "package.metadata");
   if (dist !== null) {
     // An older uv writes the development requirements inline, after `requires-dev =`.
     const [own, inlineDev = ""] = dist.split(/^requires-dev\s*=/m);
-    const found = entriesOf(own, name, "[project] dependencies");
-    const foundDev = entriesOf(inlineDev, name, "a development dependency group");
-    if (found === null || foundDev === null) return null;
-    pushAll(out, found);
-    pushAll(out, foundDev);
+    out.push({ where: "[project] dependencies", plain: true, specifiers: specifiersOf(own) });
+    out.push({ where: "a development dependency group", plain: true, specifiers: specifiersOf(inlineDev) });
   }
   const dev = subTable(root, "package.metadata.requires-dev");
   if (dev !== null) {
     for (const group of arrays(dev)) {
       // A group name is the project's file: quoted only in the group grammar, otherwise escaped (no command then).
       const plain = isPlainName(group.key);
-      const found = entriesOf(group.body, name, plain ? `the "${group.key}" dependency group` : `the dependency group ${escapedNameLabel(group.key, "dependency group")}`, plain);
-      if (found === null) return null;
-      pushAll(out, found);
+      out.push({ where: plain ? `the "${group.key}" dependency group` : `the dependency group ${escapedNameLabel(group.key, "dependency group")}`, plain, specifiers: specifiersOf(group.body) });
     }
+  }
+  return out;
+}
+
+/** What the project at `projectDir` requires of `name`, from its uv.lock; null when that cannot be read. */
+function uvRequirements(projectDir: string, name: string): UvRequirement[] | null {
+  // Read once per tool call: every direct row of a plan asks what the project requires of its package.
+  const sections = callMemo(`uv-root-requirements:${projectDir}`, () => {
+    try {
+      const root = rootBlock(readTextFile(path.join(projectDir, "uv.lock")));
+      return root ? uvSections(root) : null;
+    } catch {
+      return null;
+    }
+  });
+  if (!sections) return null;
+  const want = normalizePythonName(name);
+  const out: UvRequirement[] = [];
+  for (const { where, plain, specifiers } of sections) {
+    const found = specifiers.get(want);
+    if (found === null) return null;
+    for (const specifier of found ?? []) out.push({ specifier, where, plain });
   }
   return out;
 }
@@ -123,7 +136,7 @@ export const PYPI_NO_COMMAND = "No command is named for this upgrade: ";
 
 /** Why no fix could be named for a declared PyPI dependency, in the directories that declare it. */
 export function pypiNoCommandReason(dirs: string[], name: string, target: string): string {
-  const has = (file: string) => dirs.some((d) => fs.existsSync(path.join(d, file)));
+  const has = (file: string) => dirs.some((d) => projectExists(path.join(d, file)));
   const why = !has("pyproject.toml")
     ? "no requirements file or pyproject.toml this server reads holds an editable pin for it"
     : has("uv.lock")
@@ -136,7 +149,7 @@ export function pypiNoCommandReason(dirs: string[], name: string, target: string
 
 /** The fix for a dependency a uv project declares; null when none can be named with certainty. */
 export function pyprojectDirectFix(projectDir: string, name: string, installed: string, target: string): PyprojectFix | null {
-  if (!fs.existsSync(path.join(projectDir, "pyproject.toml")) || !fs.existsSync(path.join(projectDir, "uv.lock"))) return null;
+  if (!projectExists(path.join(projectDir, "pyproject.toml")) || !projectExists(path.join(projectDir, "uv.lock"))) return null;
   if (!isShellSafeName(name, "PyPI") || !isShellSafeVersion(target)) return null;
   const reqs = uvRequirements(projectDir, name);
   if (!reqs || reqs.length === 0) return null;

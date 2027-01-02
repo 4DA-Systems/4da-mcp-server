@@ -30,7 +30,9 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { cutFindingOf } from "./call-budget.js";
 import { serverDataDir } from "./db.js";
+import { screenText } from "./output-screen.js";
 
 export const LEDGER_FILE = "check-ledger.jsonl";
 export const LEDGER_PREVIOUS_FILE = "check-ledger.1.jsonl";
@@ -40,6 +42,23 @@ export const LEDGER_MAX_BYTES = 512 * 1024;
 const MAX_REASON = 400;
 /** The longest name, version or constraint kept (dependency_check bounds its own inputs below this). */
 const MAX_FIELD = 300;
+/**
+ * The most releases kept beside the one an entry records (`also`): what one write can install is two, and the releases
+ * the project's lockfiles hold, of which one answer judges at most 32, so no answer's list is cut. It was 20: a pass
+ * for `^1.7` that judged 24 locked releases was written with `more`, which any later avoid for the crate holds, the
+ * `=1.5.4` answered `avoid` in the same call included, each time the call was made again (eighth pass of the hook's
+ * review, 2026-12-27, N2; 6.7.2 lets the edit through).
+ */
+export const MAX_ALSO = 40;
+/**
+ * The most releases an entry lists as held (`held`). More than one answer judges: at most 32 that the project's lockfiles
+ * hold (dependency-check.ts MAX_LOCKED_JUDGED) and those asked for, so the releases an answer held are always listed
+ * whole. The bound was MAX_ALSO: an `avoid` for `^1` in a project that locks 30 affected releases was written with
+ * `more` and no `held`, which holds every release of the package, the `=1.55.0` that the same call had passed included,
+ * until that one is asked again by itself (seventh pass of the hook's review, 2026-12-27, L2). A hold given when the
+ * time ran out can still name more (call-budget.ts MAX_FINDING_RELEASES), and is then not listed.
+ */
+export const MAX_HELD = 40;
 
 /**
  * Round 23 (V3): the server version written on every ledger line (`sv`). The hook counts a proceed
@@ -48,7 +67,7 @@ const MAX_FIELD = 300;
  * published number in package.json, so the line says at least VERDICT_RULES_VERSION, the release
  * this code is (release.mjs bumps package.json past it from then on).
  */
-export const VERDICT_RULES_VERSION = "6.7.2";
+export const VERDICT_RULES_VERSION = "6.7.3";
 const PACKAGE_VERSION: string = (() => {
   try {
     const here = path.dirname(fileURLToPath(import.meta.url));
@@ -84,6 +103,30 @@ export interface LedgerEntry {
   verdict: string;
   /** "latest" or the constraint the caller asked, when `version` is what it resolved to. */
   requested?: string;
+  /**
+   * The other releases the answer judged, when what was asked can install more than `version`: a bare crates.io
+   * version (the release itself, and the one a fresh resolve installs), an npm range (npm's pick, and the highest).
+   * At most MAX_ALSO, absent when there is none (`more` says when the list is cut). The hook holds a range on a newer
+   * hold for any of them.
+   */
+  also?: string[];
+  /**
+   * True when the answer judged more releases than `version` and `also` name (a crates.io `1` in a project whose
+   * lockfiles hold over MAX_ALSO releases of the crate); absent otherwise, never false. The hook then reads the line as
+   * speaking for every release of the package: a pass is held by any later avoid or wait, and an avoid or wait without
+   * `held` holds whatever release a range was passed for.
+   */
+  more?: true;
+  /**
+   * On an `avoid` or `wait` for an answer that judged more than one release, and on an `unknown` one (a `wait` beside a
+   * release that could not be checked: the hook then holds those listed, though the line itself decides nothing): those whose own verdict is `avoid` or
+   * `wait`, `version` included when it is one. Always whole: with more than MAX_HELD it is left out. The hook holds a range for these alone: an avoid for a
+   * bare crates.io 1.0.0 with advisories says nothing against the release a fresh resolve installs. Absent when none
+   * has such a verdict of its own (a finding against the package): every release the line names is then held, and with
+   * `more` every release of the package (an `unknown` line without it holds nothing). On an `avoid` given when the call's
+   * time ran out, whose `version` is what was asked: the releases the finding already read names (cutHold).
+   */
+  held?: string[];
   /** The server's one-line reason, single-line and capped. */
   reason?: string;
   /**
@@ -112,7 +155,10 @@ export interface LedgerEntry {
   config_of?: string;
   /** For "registry-wide": the host of the registry, index or proxy (a host name only, never credentials). */
   registry_host?: string;
-  /** Round 22 (F3): Go: the module that contains the package path recorded in `package`. */
+  /**
+   * Round 22 (F3): Go: the module that contains the package path recorded in `package`. The hook counts an avoid or wait
+   * for that module and each path inside it.
+   */
   go_module?: string;
 }
 
@@ -125,6 +171,8 @@ export interface CheckedItem {
   package: string;
   to: string;
   to_requested?: string;
+  /** Each release what was asked can install, judged, when that is more than one (dependency-check-resolution.ts). */
+  resolution?: { judged: ReadonlyArray<{ version: string; verdict?: string }> };
   verdict: string;
   reason?: string;
   not_checked?: string;
@@ -132,12 +180,23 @@ export interface CheckedItem {
   unreadable_file?: string | null;
   /** Go: the module that contains the package path asked (F3). */
   go_module?: string;
+  /**
+   * An answer given when the call's time ran out, with an avoid finding already read: the releases that finding names
+   * (call-budget.ts CallFinding), and whether there were more than it kept. Not part of the answer: see cutHold. An
+   * answer of the check itself carries none here: its finding is kept beside it (call-budget.ts cutFindingOf).
+   */
+  finding?: { releases: readonly string[]; more?: boolean };
 }
 
-/** A path kept as it is, or null when it is empty, too long or holds a control character. */
+/**
+ * A path kept as it is, or null when it is empty, too long, holds a control character or holds a
+ * credential-shaped substring (the screen every answer passes: a path is compared by the hook, so one the
+ * screen would change is not kept in part; the record then names no file or folder, which the hook never
+ * releases).
+ */
 function pathField(value: unknown): string | null {
   // eslint-disable-next-line no-control-regex -- a path with a control character is not kept at all
-  return typeof value === "string" && value !== "" && value.length <= MAX_PATH && !/[\u0000-\u001f\u007f-\u009f]/.test(value) ? value : null;
+  return typeof value === "string" && value !== "" && value.length <= MAX_PATH && !/[\u0000-\u001f\u007f-\u009f]/.test(value) && screenText(value) === value ? value : null;
 }
 
 /** Whether a private-registry rule covers a name (LiveIntelligence.privateRegistryRuleCovers), asked at the ledger line. */
@@ -160,11 +219,56 @@ export function withheldKind(item: { ecosystem: string; package: string }, priva
   }
 }
 
-/** One line of server text: control characters and runs of blanks become one space, capped. */
+/**
+ * One line of server text: control characters and runs of blanks become one space, every credential-shaped
+ * substring is rendered by shape as an answer renders it (output-screen.ts screenText), then it is capped.
+ *
+ * The screen: an answer passes screenJsonRpc where the transport writes it, and the ledger, which is written
+ * beside it, passed nothing. A reason that quoted a registry setting was stored whole where the answer showed
+ * `sk_l... (24 characters)` (audit 2026-12-22, S4). Screened before the cap, so a cut never leaves the head of a
+ * credential that no longer has its shape.
+ */
 function oneLine(text: string, max: number): string {
   // eslint-disable-next-line no-control-regex -- replaces control characters on purpose: an entry is one line
-  const flat = text.replace(/[\u0000-\u001f\u007f-\u009f\s]+/g, " ").trim();
+  const flat = screenText(text.replace(/[\u0000-\u001f\u007f-\u009f\s]+/g, " ").trim());
   return flat.length > max ? `${flat.slice(0, max - 3)}...` : flat;
+}
+
+/** Releases as a ledger line lists them: one line of text each, each once. Not capped: the caller says what a cut means. */
+const releaseList = (judged: ReadonlyArray<{ version: string }>, except: string | null = null): string[] =>
+  [...new Set(judged.map((j) => oneLine(String(j.version), MAX_FIELD)))].filter((v) => v !== "" && v !== except);
+
+/**
+ * The releases an answer held, of those it judged (LedgerEntry.held): of an avoid or a wait that judged more than one, and
+ * of an unknown one. None when they are too many to list whole.
+ */
+function heldReleases(item: CheckedItem): string[] {
+  const judged = item.resolution?.judged ?? [];
+  const holds = (verdict: string | undefined) => verdict === "avoid" || verdict === "wait";
+  const speaks = holds(item.verdict) ? judged.length > 1 : item.verdict === "unknown";
+  const held = speaks ? releaseList(judged.filter((j) => holds(j.verdict))) : [];
+  return held.length > MAX_HELD ? [] : held;
+}
+
+/**
+ * What the line of a hold given when the call's time ran out adds (sixth pass of the hook's review, 2026-12-27, K1). Such
+ * an answer judged no release to the end: its line records what was asked as `version`, and the releases its finding is
+ * about stood in its reason alone, so a pass for one of them, asked as an exact version, went on counting. They are
+ * listed as `held`. When they cannot be listed whole (more than MAX_HELD, more than the finding kept, none named) the
+ * line says `more`, and the hook holds every release of the package until it is checked again. Nothing is added when the
+ * finding names the line's own version alone (an exact version that ran out of time), nor for any other item. The
+ * finding is the item's own (a late answer's) or the one kept beside the answer that was cut, whoever records it.
+ */
+function cutHold(item: CheckedItem, version: string): { held?: string[]; more?: true } {
+  // Given with the item (a late answer's own), or kept beside the answer that was cut (call-budget.ts noteCutFinding).
+  if (item.verdict !== "avoid") return {};
+  const finding = item.finding ?? cutFindingOf(item);
+  // An avoid cut by time always rests on a finding. One that reached this line without it (its answer copied on the way)
+  // names no release it could be held to: every release is held until the package is checked again.
+  if (!finding) return item.not_checked === "time_budget" ? { more: true } : {};
+  const named = releaseList(finding.releases.map((release) => ({ version: release })));
+  if (finding.more || named.length === 0 || named.length > MAX_HELD) return { more: true };
+  return named.length === 1 && named[0] === version ? {} : { held: named };
 }
 
 /** The ledger lines for one answer's items. Items without a name, version or verdict are left out. */
@@ -178,6 +282,10 @@ export function ledgerEntries(items: readonly CheckedItem[], at: Date = new Date
     if (!pkg || !version) continue;
     const unread = item.not_checked === "private" ? pathField(item.unreadable_file) : null;
     const withheld = item.not_checked === "private" && !unread ? withheldKind(item, privateRule) : null;
+    const others = releaseList(item.resolution?.judged ?? [], version);
+    const also = others.slice(0, MAX_ALSO);
+    const held = heldReleases(item);
+    const cut = cutHold(item, version);
     out.push({
       t,
       sv: LEDGER_SERVER_VERSION,
@@ -186,6 +294,11 @@ export function ledgerEntries(items: readonly CheckedItem[], at: Date = new Date
       version,
       verdict: oneLine(item.verdict, 20),
       ...(typeof item.to_requested === "string" && item.to_requested ? { requested: oneLine(item.to_requested, MAX_FIELD) } : {}),
+      ...(also.length > 0 ? { also } : {}),
+      // (An answer cut by time judged no release to the end, so the two lines below add nothing to what this one adds.)
+      ...cut,
+      ...(others.length > also.length ? { more: true as const } : {}),
+      ...(held.length > 0 ? { held } : {}),
       ...(typeof item.reason === "string" && item.reason ? { reason: oneLine(item.reason, MAX_REASON) } : {}),
       ...(typeof item.go_module === "string" && item.go_module && item.go_module !== pkg ? { go_module: oneLine(item.go_module, MAX_FIELD) } : {}),
       ...(unread
@@ -213,9 +326,12 @@ function scopeFields(item: { ecosystem: string; package: string; reason?: unknow
     if (s?.rule === "listed") return { private_rule: "listed" };
     const dir = s && s.dir === "environment" ? "environment" : s ? pathField(s.dir) : null;
     // A registry the rules did not name (a requirements file's --index-url, a lockfile source): its host from the answer's own reason.
-    const fromReason = typeof item.reason === "string" ? /\bhttps?:\/\/(?:[^\s/@]*@)?([a-z0-9.-]{1,253})/i.exec(item.reason)?.[1] : undefined;
+    // A whole host only (what follows it ends it: `/`, `:`, a blank, `)`, `,`, `;`, `?`, `#`, the end): `https://sk_live_...`
+    // gave "sk", the head of a credential (audit 2026-12-22, S4).
+    const fromReason = typeof item.reason === "string" ? /\bhttps?:\/\/(?:[^\s/@]*@)?([a-z0-9.-]{1,253})(?=[/:\s),;?#]|$)/i.exec(item.reason)?.[1] : undefined;
     const raw = s && typeof s.host === "string" ? s.host : fromReason;
-    const host = typeof raw === "string" && /^[a-z0-9.-]{1,253}$/i.test(raw) ? raw.toLowerCase() : null;
+    // A host the screen would change (a credential's shape) is not kept, whole or in part.
+    const host = typeof raw === "string" && /^[a-z0-9.-]{1,253}$/i.test(raw) && screenText(raw) === raw ? raw.toLowerCase() : null;
     const rule = s?.rule === "named" ? "named" : "registry-wide";
     // Round 23 (W3): which manager's configuration holds a named rule.
     const config = rule === "named" && s && typeof s.config === "string" && CONFIG_OF.has(s.config) ? s.config : null;

@@ -25,12 +25,12 @@ describe("printed commands use pinnedNpx", () => {
       rmSync(home, { recursive: true, force: true });
     }
     const doctor = lines.find((l) => l.includes("--doctor")) ?? "";
-    expect(doctor).toMatch(/npx -y --prefer-offline @4da\/mcp-server@\S+ --doctor/);
+    expect(doctor).toMatch(/npx -y --prefer-offline --prefix ~\/ @4da\/mcp-server@\S+ --doctor/);
   });
 
   it("the update notice's --setup --update command", () => {
     const text = updateNoticeText("6.5.0", "99.1.0") ?? "";
     expect(text).toContain(`${pinnedNpx("99.1.0")} --setup --update`);
-    expect(pinnedNpx("99.1.0")).toBe("npx -y --prefer-offline @4da/mcp-server@99.1.0");
+    expect(pinnedNpx("99.1.0")).toBe("npx -y --prefer-offline --prefix ~/ @4da/mcp-server@99.1.0");
   });
 });

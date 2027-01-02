@@ -11,7 +11,7 @@ import type { CheckEcosystem, PackageReleaseIndex, RegistryLookup } from "../liv
 import { andList } from "../live/held-dependencies.js";
 import { goPathMajor, goVersionMajor } from "../live/upgrade-go.js";
 import { projectReleaseAgeHold } from "../live/release-age.js";
-import { hostClockSkew } from "../live/host-clock.js";
+import { hostClockSkew, registriesNowAtLeast } from "../live/host-clock.js";
 import { quoteThirdParty } from "../untrusted-text.js";
 import { closestPopularPypi } from "./briefing-names.js";
 import { closestPopularNpm, maliciousSignal, type MaliciousName } from "./dependency-check-malicious.js";
@@ -35,11 +35,11 @@ import {
   type Signal,
   type Verdict,
 } from "./dependency-check-signals.js";
-import { compareIn, isPrereleaseIn, type RangeCheck } from "./dependency-check-versions.js";
+import { compareIn, isPrereleaseIn, rangeAdmits, type RangeCheck } from "./dependency-check-versions.js";
 import { head, lookupKey, type ItemResult, type Resolved } from "./dependency-check-items.js";
 import { mapLimit, REGISTRY_CONCURRENCY, type Lookups, type PassContext } from "./dependency-check-lookups.js";
 import type { Findings } from "./dependency-check-findings.js";
-import { batchUnreadText, holdLineText, listGapText, outsideRangeText, settledRelease, withAlternatives } from "./dependency-check-reason.js";
+import { NAME_FINDING_NAMES_NONE, batchUnreadText, holdLineText, holdRulingOf, listGapText, outsideRangeText, settledRelease, withAlternatives, writableName } from "./dependency-check-reason.js";
 
 /** First-publish lookups for newly introduced dependencies, per call (each is a registry read). */
 const MAX_NEW_DEP_LOOKUPS = 40;
@@ -181,7 +181,6 @@ function blockedResult(p: Plan & { blocked: string }, { extra, bad, nameCheck }:
 function judgedResult(p: Plan, { extra, bad, nameCheck }: PlanFacts, a: AnswerInputs): ItemResult {
   const { now, pythons, heldAt } = a.ctx;
   const { advisoriesFor, created } = a;
-  const { holdWaivers } = a.findings;
   const { item, index } = p;
   const to = index!.releases[item.to];
   const base = selectBaseline(index!, item);
@@ -194,11 +193,21 @@ function judgedResult(p: Plan, { extra, bad, nameCheck }: PlanFacts, a: AnswerIn
   }
   // What the registries' answers of this call say of this host's clock: no age is judged from one that is off.
   const clock = hostClockSkew();
+  // And the latest moment two of them prove has passed: a release past the hold counted from it is past it on either clock.
+  // Not beside a near-miss name whose own age that clock withheld (name_check `host_clock`): that check answers
+  // review on an age it did not judge, where a right clock may answer avoid, and what kept the item unknown was
+  // the release's age not being judged either. Past the 3-day hold says nothing of the name's 30 days, so there
+  // the release's age is not judged from the registries' time, and the item answers as it did.
+  const nameAgeWithheld = (nameCheck?.value as { host_clock?: unknown } | null | undefined)?.host_clock !== undefined;
+  const registriesNow = nameAgeWithheld ? null : registriesNowAtLeast(now.getTime());
+  // The release-age hold's one ruling (dependency-check-hold.ts), read by the signal when `to` is inside the hold.
+  const ruling = holdRulingOf(item, now);
   const signals: Signal[] = [
     advisories,
     ...(nameCheck ? [nameCheck] : []),
     ...[a.findings.caseVariants.get(item)].filter((s): s is Signal => s !== undefined),
-    releaseAgeSignal(item, to, advisories, now, holdWaivers.get(item), clock),
+    // A young `to` is let through the hold only when no release past the hold can take its place.
+    releaseAgeSignal(item, to, advisories, now, ruling, clock, registriesNow),
     publishTrustSignal(item, to, trustBaseline(index!, item)),
     installScriptSignal(item, to, item.from ? index!.releases[item.from] ?? null : null),
     newDependenciesSignal(item, to, base, p.introduced, createdForItem, now, clock),
@@ -210,18 +219,53 @@ function judgedResult(p: Plan, { extra, bad, nameCheck }: PlanFacts, a: AnswerIn
   // An unknown whose advisories signal still names advisories on `to` (what it holds or requires was
   // not checked): the alternatives are worded as for a finding against `to`.
   const against = decided.verdict === "unknown" && isFindingAgainst(advisories);
+  // A finding against the name itself (a near-miss of a popular package): no release of it is named to write instead.
+  const nameFinding = nameCheck?.effect === "review" || nameCheck?.effect === "avoid";
   // a1201 (B4): the line of a young `to` is the settled release to write instead of waiting, so it
-  // is part of a `wait` answer only (a hold waived or a security fix answers proceed without it).
+  // is part of a `wait` answer only (a release the hold's ruling lets through answers without it).
   if (item.holdLine && item.rangeCheck) {
     const { rangeCheck: line, holdLine: _held, ...asBefore } = item;
-    const reason = withAlternatives(decided.reason, asBefore, decided.verdict, against);
+    const reason = withAlternatives(decided.reason, asBefore, decided.verdict, against, nameFinding);
     // An incomplete advisory list names no release (withAlternatives said why).
     if (decided.verdict !== "wait" || item.listGap || item.batchUnread) return { ...head(item), verdict: decided.verdict, reason, signals, ...noticesOf(advisories) };
-    // With no settled release to write instead, the line names nothing to write: it is left out.
+    // A finding against the name beside the wait: the settled release on its line is a release of that
+    // name too, so none is named (dependency-check-reason.ts NAME_FINDING_NAMES_NONE).
+    if (nameFinding) return { ...head(item), verdict: decided.verdict, reason: `${reason} | ${NAME_FINDING_NAMES_NONE}`, signals, ...noticesOf(advisories) };
+    // The line is shown only when the hold's ruling names its settled pick as the release to write
+    // instead (`safe.newest`): one it does not name (too far back, withdrawn, not shown) is no answer.
     const settled = settledRelease(item, line);
-    return { ...head(item), verdict: decided.verdict, reason: `${reason} | ${holdLineText(item, line)}`, signals, ...(settled ? { range_check: line } : {}), ...noticesOf(advisories) };
+    const named = settled !== null && ruling.ground === "stand_in" && ruling.standIn.version === settled;
+    return { ...head(item), verdict: decided.verdict, reason: `${reason} | ${holdLineText(item, line, ruling)}`, signals, ...(named ? { range_check: line } : {}), ...noticesOf(advisories) };
   }
-  return { ...head(item), verdict: decided.verdict, reason: withAlternatives(decided.reason, item, decided.verdict, against), signals, ...extra, ...noticesOf(advisories) };
+  const reason = withAlternatives(decided.reason, item, decided.verdict, against, nameFinding);
+  return { ...head(item), verdict: decided.verdict, reason: `${reason}${keepsInstalledText(item, advisories, decided.verdict)}`, signals, ...extra, ...noticesOf(advisories) };
+}
+
+/**
+ * A constraint that also admits `from`, the installed release: writing it installs nothing new
+ * while a lockfile holds `from`, whatever the release it would resolve to on a fresh install.
+ * `{npm, lodash, from 4.17.20, to "^4.17.20"}` answered proceed, "This change fixes ..." and "Safe
+ * in ^4.17.20: smallest 4.18.1", with nothing said of the copy the lockfile keeps (audit 2026-12-08,
+ * 14; seen again 2026-12-20). npm and PyPI only: a bare Cargo version is judged with what a lockfile
+ * keeps already (dependency-check-resolution.ts), and a Go `v1` is a `go get` query that moves to
+ * the newest release it admits (`go get golang.org/x/text@v0` took v0.3.0 to v0.45.0; review 4, F7).
+ *
+ * "Refresh the lockfile" is offered only under proceed: a refresh resolves the range afresh, to the
+ * release the verdict is about, which under avoid is the affected release and under wait the one
+ * inside the hold (review 4, F9). Under any other verdict the sentence says only what a lockfile keeps.
+ */
+function keepsInstalledText(item: Resolved, advisories: Signal, verdict: Verdict): string {
+  const rc = item.rangeCheck;
+  if (!item.resolvesRange || !item.from || !rc || rc.basis !== "requested" || (item.ecosystem !== "npm" && item.ecosystem !== "PyPI")) return "";
+  if (item.from === item.to || rangeAdmits(item.ecosystem, rc.range, item.from) !== true) return "";
+  const fixed = (advisories.value as { fixed_by_this_change?: string[] } | null)?.fixed_by_this_change ?? [];
+  const ids = fixed.length > 3 ? `${fixed.slice(0, 3).join(", ")} and ${fixed.length - 3} more` : fixed.join(", ");
+  const affected = fixed.length > 0 ? `, which ${ids} affect${fixed.length === 1 ? "s" : ""}` : "";
+  const keeps = ` | ${rc.range} also admits ${item.from}, the installed release${affected}: a lockfile that holds ${item.from} keeps it, so writing the range alone installs nothing new.`;
+  if (verdict !== "proceed") return keeps;
+  const pin = rc.smallest_safe_upgrade;
+  const pinIt = pin && writableName(rc, pin) ? `pin ${pin} exactly or ` : "";
+  return `${keeps} To move off ${item.from}, ${pinIt}refresh the lockfile for ${item.package}.`;
 }
 
 /** The unmaintained-package notices an advisories signal carries, as the answer's field. */

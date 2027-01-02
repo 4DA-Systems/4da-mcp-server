@@ -485,7 +485,17 @@ describe("A: every pip configuration file pip reads, and extra indexes", () => {
     const linux = pipConfigFiles({ HOME: "/home/u", XDG_CONFIG_DIRS: "/a:/b", XDG_CONFIG_HOME: "/cfg", VIRTUAL_ENV: "/v" }, "linux");
     for (const f of ["/a/pip/pip.conf", "/b/pip/pip.conf", "/etc/pip.conf", "/home/u/.pip/pip.conf", "/cfg/pip/pip.conf", "/home/u/.config/pip/pip.conf", "/home/u/pip/pip.ini", "/v/pip.conf"]) expect(linux).toContain(f);
     expect(linux.indexOf("/etc/pip.conf")).toBeLessThan(linux.indexOf("/cfg/pip/pip.conf"));
-    expect(pipConfigFiles({ PIP_CONFIG_FILE: "os.devnull", HOME: "/home/u" }, "linux")).toEqual([]);
+    // pip's switch is the null device's path exactly as Python spells it (os.devnull), compared as a string.
+    expect(pipConfigFiles({ PIP_CONFIG_FILE: "/dev/null", HOME: "/home/u" }, "linux")).toEqual([]);
+    expect(pipConfigFiles({ PIP_CONFIG_FILE: "/dev/null", HOME: "/Users/u" }, "darwin")).toEqual([]);
+    expect(pipConfigFiles({ PIP_CONFIG_FILE: "nul", USERPROFILE: "C:\\Users\\u" }, "win32")).toEqual([]);
+    // Audit 2026-12-22: the words "os.devnull" are not it. pip loads every file under them (pip 25.0.1, `pip config list`
+    // still shows the user's index-url), and so does the server: a private index there keeps the PyPI names private.
+    expect(pipConfigFiles({ PIP_CONFIG_FILE: "os.devnull", HOME: "/home/u" }, "linux")).toEqual(expect.arrayContaining(["/home/u/.config/pip/pip.conf", "/etc/pip.conf", "os.devnull"]));
+    // Any other spelling of the device is not pip's switch either (pip compares strings): every file is read.
+    expect(pipConfigFiles({ PIP_CONFIG_FILE: "NUL", USERPROFILE: "C:\\Users\\u" }, "win32")).toEqual(expect.arrayContaining(["C:\\Users\\u\\pip\\pip.ini"]));
+    expect(pipConfigFiles({ PIP_CONFIG_FILE: "nul", HOME: "/home/u" }, "linux")).toEqual(expect.arrayContaining(["/home/u/.config/pip/pip.conf"]));
+    expect(pipConfigFiles({ PIP_CONFIG_FILE: "/dev/null", USERPROFILE: "C:\\Users\\u" }, "win32")).toEqual(expect.arrayContaining(["C:\\Users\\u\\pip\\pip.ini"]));
   });
 
   it("a public extra index changes nothing", async () => {

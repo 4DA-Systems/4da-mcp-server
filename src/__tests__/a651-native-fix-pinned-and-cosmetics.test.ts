@@ -23,7 +23,7 @@ describe("--help's usage rows", () => {
   it("every description starts in one column with at least two spaces before it", () => {
     const rows = serverUsage("6.5.1")
       .split("\n")
-      .filter((l) => l.includes("npx -y --prefer-offline @4da/mcp-server@6.5.1"));
+      .filter((l) => l.includes("npx -y --prefer-offline --prefix ~/ @4da/mcp-server@6.5.1"));
     expect(rows).toHaveLength(5);
     const columns = rows.map((r) => /\S\s{2,}(?=[A-Z])/.exec(r)?.index);
     expect(columns.every((c) => c !== undefined)).toBe(true);

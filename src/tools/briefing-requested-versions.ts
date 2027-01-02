@@ -43,6 +43,9 @@ import { COMMON_WORDS } from "./briefing-task-scope.js";
 import { oneEditApart } from "./briefing-confirm.js";
 import { boundWords, knownPublicName, offlineNearMiss, screenedOut, spansHolding, touchedNames, type Withheld } from "./briefing-task-screen.js";
 import { executeDependencyCheck } from "./dependency-check.js";
+import { isNameFinding } from "./dependency-check-reason.js";
+import { compareIn } from "./dependency-check-versions.js";
+import { withoutEnd } from "../text-runs.js";
 
 export interface RequestedVersion {
   name: string;
@@ -126,7 +129,7 @@ const DEPENDENCY_VERBS = new Set([
  * backspace characters for its word boundaries and so matched no task: "lodash in package.json to
  * 4.17.20" left 4.17.20 unread when lodash was not installed (round 5 audits).
  */
-const DEPENDENCY_TASK = /\b(?:package(?:-lock)?\.json|cargo\.(?:toml|lock)|requirements(?:-[\w-]+)?\.txt|pyproject\.toml|poetry\.lock|uv\.lock|pipfile|go\.(?:mod|sum)|pnpm-lock\.yaml|yarn\.lock|dependenc(?:y|ies)|packages?|librar(?:y|ies)|crates?|npm|pnpm|yarn|pip|pypi|cargo)\b/i;
+const DEPENDENCY_TASK = /\b(?:package(?:-lock)?\.json|cargo\.(?:toml|lock)|requirements(?:-[\w-]{1,300})?\.txt|pyproject\.toml|poetry\.lock|uv\.lock|pipfile|go\.(?:mod|sum)|pnpm-lock\.yaml|yarn\.lock|dependenc(?:y|ies)|packages?|librar(?:y|ies)|crates?|npm|pnpm|yarn|pip|pypi|cargo)\b/i;
 const PYPI_SPEC = /^([A-Za-z0-9][A-Za-z0-9._-]*)((?:===?|~=|>=|<=|!=|>|<)[^\s]+)$/;
 /**
  * Verbs that only ever mean a dependency change. "set", "change" and "use" also set config values
@@ -166,8 +169,7 @@ const EMAIL_DOMAIN = /^[a-z][\w-]*(?:\.[\w-]+)*\.[a-z]{2,}$/i;
 /** A token as a name: quotes, brackets, trailing punctuation and a possessive `'s` removed. */
 function cleanToken(t: string): string {
   // `"node":` loses its colon and both quotes: a manifest key read as `node"` was taken for a package.
-  return t
-    .replace(/[`'"),.;:]+$/, "")
+  return withoutEnd(t, "`'\"),.;:")
     .replace(/^[`'"(]+/, "")
     .replace(/'s$/i, "");
 }
@@ -179,7 +181,7 @@ function nameFor(
   explicit = false,
   stated: CheckEcosystem | null = null,
 ): { name: string; ecosystem: CheckEcosystem; guessed?: true } | null {
-  const bare = cleanToken(token).replace(/[!?]+$/, "");
+  const bare = withoutEnd(cleanToken(token), "!?");
   const lower = bare.toLowerCase();
   if (VERBS.has(lower) || CONNECTORS.has(lower) || RUNTIMES.has(lower) || isManifestFile(bare)) return null;
   const norm = (s: string) => s.toLowerCase().replace(/[-_.]+/g, "-");
@@ -360,7 +362,7 @@ export function gateTaskNames<
   const decided = new Set<CheckEcosystem>([...projectEcosystems(deps), ...items.fixed.map((f) => f.ecosystem)]);
   const lowered = screen.text.toLowerCase();
   if (/\bpackage(?:-lock)?\.json\b|\bpnpm-lock\.yaml\b|\byarn\.lock\b/.test(lowered)) decided.add("npm");
-  if (/\brequirements[\w.-]*\.txt\b|\bpyproject\.toml\b|\bpipfile\b|\bsetup\.py\b/.test(lowered)) decided.add("PyPI");
+  if (/\brequirements[\w.-]{0,300}\.txt\b|\bpyproject\.toml\b|\bpipfile\b|\bsetup\.py\b/.test(lowered)) decided.add("PyPI");
   if (/\bcargo\.(?:toml|lock)\b/.test(lowered)) decided.add("crates.io");
   if (/\bgo\.(?:mod|sum)\b/.test(lowered)) decided.add("Go");
   const held: TaskWordWithheld[] = [];
@@ -729,19 +731,34 @@ export async function checkRequestedVersions(liveIntel: NameCheckLive | null, re
     const { alternatives: _alternatives, fallbackOnly: _fallbackOnly, preferOnTie: _preferOnTie, declared: _declared, ...own } = r;
     if (!item) return unknown(own, "the lookups did not finish in time");
     const advisories = item.signals.find((s) => s.id === "advisories")?.value as { malicious_package?: unknown; critical_affecting_to?: string[] } | null | undefined;
-    const rc = item.range_check;
     const out: RequestedVersionFinding = {
       ...own,
       verdict: item.verdict,
       resolved: item.to,
       reason: item.reason,
-      ...(rc ? { safe: { smallest: rc.smallest_safe_upgrade ?? rc.smallest_safe_in_range, newest: rc.newest_safe_in_range } } : {}),
+      ...writableSafe(own, item),
       malicious: Boolean(advisories?.malicious_package),
       ...(advisories?.critical_affecting_to?.length ? { critical: advisories.critical_affecting_to } : {}),
     };
     if (nameOnlyReview(item.verdict, item.signals)) nameOnly.add(out);
     else if (item.verdict !== "unknown" && nameClean(item.signals)) real.add(out);
     return out;
+  };
+  /**
+   * The releases the briefing names as safe to write: what dependency_check itself names. None under
+   * a finding against the name (`expres` "1.x" said "safe: 1.0.0 to 1.0.1" beside "did you mean
+   * express"), none inside the release-age hold or of an age that was not judged (`{from 1.0.3, "1.x"}`
+   * said "safe: 1.0.4 to 1.0.3": 1.0.4, 1.7 days old, answers wait), and with `from` none at or below
+   * it (independent review, 2026-12-20).
+   */
+  const writableSafe = (r: Pick<RequestedVersion, "ecosystem" | "from">, item: Answer["results"][number]): { safe?: { smallest: string | null; newest: string | null } } => {
+    const rc = item.range_check;
+    if (!rc || isNameFinding(item.signals)) return {};
+    const held = new Set([...(rc.too_new ?? []), ...(rc.age_unread ?? [])]);
+    const above = (v: string) => !r.from || compareIn(r.ecosystem, v, r.from) > 0;
+    const writable = (v: string | null | undefined) => (typeof v === "string" && !held.has(v) && above(v) ? v : null);
+    // Present with a range check, as before, also when it names nothing (both null): only a name finding leaves it out.
+    return { safe: { smallest: writable(rc.smallest_safe_upgrade ?? rc.smallest_safe_in_range), newest: writable(rc.newest_safe_in_range) } };
   };
   /** A namesake's near-miss review, and an answer about a release the ecosystem has and a name it knows (W16). */
   const nameOnly = new WeakSet<RequestedVersionFinding>();

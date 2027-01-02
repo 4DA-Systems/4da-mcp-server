@@ -111,7 +111,10 @@ describe.each(CASES)("$eco: every release an answer names is one a direct check 
   it("with `from` an affected release, the smallest upgrade is a fix and nothing named is held", async () => {
     const [r] = (await check([{ ecosystem: eco, package: pkg, from: v("1.0.0"), to: range }])).results;
     expect(r.range_check.smallest_safe_upgrade).toBe(v("1.0.1"));
-    // Above an affected `from` a security fix is not held back, in the picks as in a direct check.
+    // Above an affected `from` the picks obey the hold too (audit 2026-12-19, F6: 1.0.5, half a day
+    // old, was named newest with no `too_new`, while 1.0.1 to 1.0.3 carry the same fix).
+    expect(r.range_check.newest_safe_in_range).toBe(v("1.0.3"));
+    expect(r.range_check.too_new).toEqual([v("1.0.4"), v("1.0.5")]);
     await expectWritable(eco, pkg, named(r), v("1.0.0"));
   });
 
@@ -132,10 +135,17 @@ describe.each(CASES)("$eco: every release an answer names is one a direct check 
     await expectWritable(eco, pkg, named(r));
   });
 
-  it("B4: with `from` already the newest settled release, no release is named and the answer says to wait", async () => {
+  it("B4: with `from` already the newest settled release, nothing above it is named and the answer says to keep it or wait", async () => {
     const [r] = (await check([{ ecosystem: eco, package: pkg, from: v("1.0.3"), to: pin("1.0.5") }])).results;
     expect(r.verdict).toBe("wait");
-    expect(r.reason).toContain(`above ${v("1.0.3")} is past the 3-day hold with no known advisory, so none is named to write instead: wait until ${v("1.0.5")} clears the hold`);
+    if (eco === "PyPI") {
+      // What the installed release requires is never asked of PyPI (its version is not named to the registry):
+      // it holds 1.0.5 back, and is not named (release_age says why).
+      expect(r.reason).toContain(`None of the releases that hold ${v("1.0.5")} back can be named to write instead (release_age says why): wait until ${v("1.0.5")} clears the hold.`);
+    } else {
+      // The installed release stands in (review 4: the hold's ruling counts `from` itself).
+      expect(r.reason).toContain(`${v("1.0.3")}, the installed release, is past the 3-day hold with no advisory or affected dependency that ${v("1.0.5")} is known to be free of: keep it, or wait until ${v("1.0.5")} clears the hold.`);
+    }
     expect(r.range_check).toBeUndefined();
   });
 

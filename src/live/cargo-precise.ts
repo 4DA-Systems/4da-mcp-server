@@ -30,7 +30,6 @@
  * crate is `held` too: the plan never lowers a version.
  */
 
-import * as fs from "node:fs";
 import * as path from "node:path";
 import { createHash } from "node:crypto";
 import { pushAll } from "../array-utils.js";
@@ -39,6 +38,10 @@ import { parseCargoLockPackages } from "./lockfile-parsers.js";
 import { isPrereleaseVersion } from "./osv-ranges.js";
 import { cargoReqAdmits } from "./range-satisfies.js";
 import { compareVersions } from "./version-compare.js";
+import { projectFileStat } from "./text-file.js";
+import { MAX_MEMBER_MANIFESTS_READ, cargoMemberDirs } from "./cargo-members.js";
+import { projectReadFileSync } from "../project-fs.js";
+import { pushAllTo, pushTo } from "./push-to.js";
 
 /** The one read this module makes: a crate's sparse-index record (FixPathSources.cratesSparse). */
 export interface CargoIndexReader {
@@ -139,7 +142,7 @@ export function weakDefaultDependencies(line: { features?: unknown; features2?: 
   for (const table of [line.features, line.features2]) {
     if (!table || typeof table !== "object" || Array.isArray(table)) continue;
     for (const [name, values] of Object.entries(table as Record<string, unknown>)) {
-      if (Array.isArray(values)) features.set(name, [...(features.get(name) ?? []), ...values.filter((v): v is string => typeof v === "string")]);
+      if (Array.isArray(values)) pushAllTo(features, name, values.filter((v): v is string => typeof v === "string"));
     }
   }
   const weak = new Set<string>();
@@ -167,6 +170,10 @@ export function cargoLine(version: string): string {
 }
 
 const admits = (req: string, version: string) => cargoReqAdmits(req, version) === true;
+/** `table[key]` when the key is the table's own: a crate named `constructor` is not Object's constructor (review 9). */
+function ownEntry<T>(table: Record<string, T> | undefined, key: string): T | undefined {
+  return table !== undefined && Object.hasOwn(table, key) ? table[key] : undefined;
+}
 const keyOf = (name: string, version: string) => `${name}@${version}`;
 const splitKey = (key: string): [string, string] => {
   const at = key.lastIndexOf("@");
@@ -188,7 +195,7 @@ function graphOf(content: string): LockGraph {
   const locked = new Map<string, string[]>();
   const source = new Map<string, string | null>();
   for (const p of packages) {
-    locked.set(p.name, [...(locked.get(p.name) ?? []), p.version]);
+    pushTo(locked, p.name, p.version);
     source.set(keyOf(p.name, p.version), p.source);
   }
   const deps = new Map<string, string[]>();
@@ -202,7 +209,7 @@ function graphOf(content: string): LockGraph {
       if (!version) continue;
       const to = keyOf(n, version);
       out.push(to);
-      holders.set(to, [...(holders.get(to) ?? []), from]);
+      pushTo(holders, to, from);
     }
     deps.set(from, out);
   }
@@ -252,7 +259,9 @@ function dependenciesFirst(g: LockGraph, list: CargoPrePrecise[]): CargoPrePreci
 
 function readText(file: string): string | null {
   try {
-    return fs.readFileSync(file, "utf8");
+    // Judged first (audit 2026-12-22): a folder or file link to a network path or a device is not followed.
+    projectFileStat(file);
+    return projectReadFileSync(file, "utf8");
   } catch {
     return null;
   }
@@ -274,33 +283,13 @@ function packageName(manifest: string): string | null {
   return null;
 }
 
-/** `[workspace] members` patterns, as written. */
-function workspaceMembers(manifest: string): string[] {
-  const at = manifest.search(/^\s*\[workspace\]\s*$/m);
-  if (at < 0) return [];
-  const body = manifest.slice(at).split(/\n\s*\[(?!\s*")/)[0] ?? "";
-  const list = /members\s*=\s*\[([\s\S]*?)\]/.exec(body);
-  if (!list) return [];
-  return [...list[1].matchAll(/["']([^"']+)["']/g)].map((m) => m[1]).slice(0, 200);
-}
-
-/** Member directories of a workspace root: plain paths and one-level `dir/*` patterns. */
-function memberDirs(root: string, patterns: string[]): string[] {
-  const out: string[] = [];
-  for (const p of patterns) {
-    if (p.includes("..") || path.isAbsolute(p)) continue;
-    if (/^[^*?[\]]+$/.test(p)) out.push(path.join(root, p));
-    else if (/^[^*?[\]]*\*$/.test(p)) {
-      const parent = path.join(root, p.slice(0, -1));
-      try {
-        for (const e of fs.readdirSync(parent, { withFileTypes: true })) if (e.isDirectory()) out.push(path.join(parent, e.name));
-      } catch {
-        // an unreadable pattern adds nothing
-      }
-    }
-    if (out.length > 300) break;
+/** The folders of the members the manifest `root` in `lockDir` lists (cargo-members.ts); none when they are not known. */
+function listedMembers(lockDir: string, root: string): string[] {
+  try {
+    return cargoMemberDirs(lockDir, root);
+  } catch {
+    return []; // A crate no manifest is held for has requirements that are not known: the check says so (holderReqs).
   }
-  return out;
 }
 
 /** The `[workspace.dependencies]` requirement of `dep` in the root manifest, or null. */
@@ -320,7 +309,7 @@ export function workspaceDependencyReq(root: string, dep: string): string[] | nu
 }
 
 /** A workspace's manifests (read once per check): the root's text, and member name -> manifest text. */
-function memberManifests(lockDir: string): { root: string | null; members: Map<string, string> } {
+export function memberManifests(lockDir: string): { root: string | null; members: Map<string, string> } {
   const members = new Map<string, string>();
   const root = readText(path.join(lockDir, "Cargo.toml"));
   if (root === null) return { root, members };
@@ -329,9 +318,9 @@ function memberManifests(lockDir: string): { root: string | null; members: Map<s
   // Listed members, and path dependencies inside the workspace (Cargo makes them members too:
   // starship's `starship_module_config_derive = { path = "..." }`), followed from each manifest read.
   const top = path.resolve(lockDir);
-  const queue: Array<[string, string]> = [[top, root], ...memberDirs(lockDir, workspaceMembers(root)).map((d) => [path.resolve(d), ""] as [string, string])];
-  const seen = new Set<string>([top]);
-  while (queue.length > 0 && seen.size < 300) {
+  const queue: Array<[string, string]> = [[top, root], ...listedMembers(lockDir, root).map((d) => [d, ""] as [string, string])];
+  const seen = new Set<string>(queue.map(([dir]) => dir));
+  while (queue.length > 0 && seen.size <= 2 * MAX_MEMBER_MANIFESTS_READ) {
     const [dir, known] = queue.shift()!;
     const text = known || readText(path.join(dir, "Cargo.toml"));
     if (!text) continue;
@@ -385,7 +374,7 @@ class Check {
 
   private async requirementsOf(crate: string, version: string): Promise<Record<string, Array<{ req: string; optional: boolean }>>> {
     const r = await this.record(crate);
-    const reqs = r?.reqs[version];
+    const reqs = ownEntry(r?.reqs, version);
     if (!r || !reqs) throw new Unknown(r ? `the crates.io index lists no requirements for ${crate} ${version}` : `the crates.io index could not be read for ${crate}`);
     return reqs;
   }
@@ -397,13 +386,13 @@ class Check {
   private async enabledOptional(crate: string, version: string): Promise<Set<string>> {
     const r = await this.record(crate);
     // What the default features turn on, and what they name weakly, which the lockfile resolution brings in.
-    const out = new Set([...(r?.defaultDeps?.[version] ?? []), ...(r?.weakDeps?.[version] ?? [])]);
+    const out = new Set([...(ownEntry(r?.defaultDeps, version) ?? []), ...(ownEntry(r?.weakDeps, version) ?? [])]);
     const used = new Set<string>();
     for (const v of this.graph.locked.get(crate) ?? []) for (const d of this.graph.deps.get(keyOf(crate, v)) ?? []) used.add(splitKey(d)[0]);
     for (const d of used) out.add(d);
     // A dependency the release renames is on when the locked copy used a crate of that name: the
     // feature is the name (time 0.3.7 used serde; 0.3.47's `serde` is the serde_core package).
-    for (const [dep, local] of Object.entries(r?.renames?.[version] ?? {})) if (used.has(local)) out.add(dep);
+    for (const [dep, local] of Object.entries(ownEntry(r?.renames, version) ?? {})) if (used.has(local)) out.add(dep);
     return out;
   }
 
@@ -439,7 +428,8 @@ class Check {
       }
     } else if (CRATES_IO_SOURCE.test(src)) {
       const r = await this.record(name);
-      const entries = r?.reqs[version]?.[dep];
+      // Own keys only: a crate named `constructor` read Object's constructor and `.map` threw (review 9).
+      const entries = ownEntry(ownEntry(r?.reqs, version), dep);
       reqs = entries && entries.length > 0 ? entries.map((e) => e.req) : null;
     }
     if (!reqs || reqs.length === 0) {
@@ -778,7 +768,7 @@ class Check {
         .slice(0, MAX_PRE_TRIES * 2);
       let moved = false;
       for (const v of candidates) {
-        const pins = (hrec.reqs[v]?.[entry.dep] ?? []).map((e) => e.req);
+        const pins = (ownEntry(ownEntry(hrec.reqs, v), entry.dep) ?? []).map((e) => e.req);
         if (pins.length === 0) continue;
         const lands = depRecord.versions
           .filter((x) => !isPrereleaseVersion(x, "crates.io") && pins.every((q) => admits(q, x)) && others.every((o) => o.reqs.every((q) => admits(q, x))))

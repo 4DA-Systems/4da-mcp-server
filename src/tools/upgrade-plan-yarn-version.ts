@@ -18,8 +18,8 @@
  * - A higher format was written by a later Yarn than 2.4: nothing is said.
  */
 
-import * as fs from "node:fs";
 import * as path from "node:path";
+import { projectExists, projectReadFileSync, projectReadHead, projectStatSync } from "../project-fs.js";
 
 /** What a project says of its Yarn: the version (null when it names none) and its lockfile's format. */
 export interface ProjectYarn {
@@ -47,8 +47,8 @@ const MAX_BUNDLE_BYTES = 32 * 1024 * 1024;
 
 function read(file: string, max = 4 * 1024 * 1024): string | null {
   try {
-    if (!fs.existsSync(file) || fs.statSync(file).size > max) return null;
-    return fs.readFileSync(file, "utf8");
+    if (!projectExists(file) || projectStatSync(file).size > max) return null;
+    return projectReadFileSync(file, "utf8");
   } catch {
     return null;
   }
@@ -60,26 +60,46 @@ function berryDir(dir: string, root: string): { at: string; format: number | nul
   let at = path.resolve(dir);
   for (let i = 0; i < 32; i++) {
     const lock = path.join(at, "yarn.lock");
-    if (fs.existsSync(lock)) {
+    if (projectExists(lock)) {
       let head = "";
       try {
-        const fd = fs.openSync(lock, "r");
-        try {
-          const buf = Buffer.alloc(2048);
-          head = buf.toString("utf8", 0, fs.readSync(fd, buf, 0, buf.length, 0));
-        } finally {
-          fs.closeSync(fd);
-        }
+        head = projectReadHead(lock, 2048).toString("utf8");
       } catch {
         return null;
       }
-      const m = /^__metadata:\s*\r?\n(?:[ \t]+.*\r?\n)*?[ \t]+version:\s*["']?(\d+)/m.exec(head);
+      // A line of the table begins with a blank and is read to its end one way (`[ \t]+.*` gave each blank to either
+      // part: thirty lines of four blanks and no `version:` were tried 4^30 ways).
+      const m = /^__metadata:\s*\r?\n(?:[ \t].*\r?\n)*?[ \t]+version:\s*["']?(\d+)/m.exec(head);
       if (!/^__metadata:/m.test(head)) return null;
       return { at, format: m ? Number(m[1]) : null };
     }
     const rel = path.relative(top, at);
     if (rel === "" || rel.startsWith("..") || path.isAbsolute(rel)) return null;
     at = path.dirname(at);
+  }
+  return null;
+}
+
+/**
+ * The value of `yarnPath:` in a .yarnrc.yml's text, its quotes and a comment after it taken off; null when it has none.
+ *
+ * Read in steps, each of which reads a character once. It was one regular expression
+ * (`^yarnPath:\s*["']?([^"'#\r\n]+?)["']?\s*(?:#.*)?$`) that tried what may follow the value from every blank in it:
+ * `yarnPath: a`, 40,000 blanks and `b` held the server for 12 s (the sweep of long lines, 2026-12-28; in 6.7.2 too).
+ * The same answers, but for an empty value: of `yarnPath: # none` the old expression made a path of one blank, and
+ * what the project says further up or in packageManager was then not read. An empty value names no path.
+ */
+export function yarnPathOf(rc: string): string | null {
+  const value = /[^"'#\r\n][^"'#\r\n\u2028\u2029]*/y;
+  const after = /["']?\s*(?:#|$)/my;
+  for (const head of rc.matchAll(/^yarnPath:\s*["']?/gm)) {
+    value.lastIndex = head.index + head[0].length;
+    const run = value.exec(rc)?.[0];
+    if (run === undefined || run.trim() === "") continue;
+    after.lastIndex = value.lastIndex;
+    if (!after.test(rc)) continue;
+    // Blanks before a closing quote are the value's own; those before a comment or the line's end are not.
+    return /["']/.test(rc.charAt(value.lastIndex)) ? run : run.trimEnd();
   }
   return null;
 }
@@ -102,7 +122,7 @@ export function projectYarn(dir: string, root: string): ProjectYarn | null {
   const relative = (file: string) => path.relative(top, file).replace(/\\/g, "/");
   for (const at of above) {
     const rc = read(path.join(at, ".yarnrc.yml"));
-    const yarnPath = rc === null ? null : (/^yarnPath:\s*["']?([^"'#\r\n]+?)["']?\s*(?:#.*)?$/m.exec(rc)?.[1] ?? null);
+    const yarnPath = rc === null ? null : yarnPathOf(rc);
     if (yarnPath === null) continue;
     const file = path.resolve(at, yarnPath);
     const rel = path.relative(top, file);

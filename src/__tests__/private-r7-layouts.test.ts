@@ -480,8 +480,13 @@ describe("R7: what stays public, and the helpers' edges", () => {
       "a.txt": "-r b.txt\n",
       "b.txt": "-r a.txt\n",
     });
-    // The outside file is refused (a coverage problem, never read), so its index applies to nothing.
-    expect(live.privateReason("PyPI", "requests")).toBeNull();
+    // The outside file is refused (a coverage problem, never read). Until 2026-12-20 its index then
+    // applied to nothing and requests was sent; pip applies it to the whole install, so the index
+    // this file installs from is not known: private, the include named, the index never read
+    // (a1220-requirements-include-unread.test.ts). The a.txt <-> b.txt loop still ends.
+    const why = live.privateReason("PyPI", "requests") ?? "";
+    expect(why).toMatch(/requirements\.txt includes `-r \.\.\/outside\.txt`, which was not read: it points outside the folder this server reads/);
+    expect(why).not.toMatch(/zq\.internal/);
     expect(live.getLockfileProblems().some((p) => p.refused)).toBe(true);
   });
 
@@ -500,7 +505,7 @@ describe("R7: what stays public, and the helpers' edges", () => {
     expect(privateOf(files, { FOURDA_PUBLIC_MIRRORS: "https://devpi.zq.internal/" }).getPrivateDependencies()).toEqual([]);
   });
 
-  it("Cargo: a vendored source replacement is crates.io; an excluded member is not read", () => {
+  it("Cargo: a vendored source replacement is crates.io; an excluded member is no member, and its own manifest says where its crates come from", () => {
     const live = privateOf({
       ...cargoWorkspace('zqr7-ledger = "1.0"'),
       "crates/skipped/Cargo.toml": '[package]\nname = "skipped"\nversion = "0.1.0"\n\n[dependencies]\nzqr7-skipped = { version = "1", registry = "acme" }\n',
@@ -508,7 +513,9 @@ describe("R7: what stays public, and the helpers' edges", () => {
     });
     expect(live.getPrivateDependencies()).toEqual([]);
     expect(live.privateReason("crates.io", "smallvec")).toBeNull();
-    expect(live.privateReason("crates.io", "zqr7-skipped")).toBeNull();
+    // It was null: the scanner read past `exclude` and took the excluded crate's names for this workspace's own public
+    // dependencies, which sent them (review RC of 2026-12-27). Its manifest names another registry (F15).
+    expect(live.privateReason("crates.io", "zqr7-skipped")).toMatch(/skipped.Cargo\.toml installs it from the "acme" registry, not the public registry/);
   });
 
   it("a GOPRIVATE module's git spellings are refused, a public module's are not", () => {

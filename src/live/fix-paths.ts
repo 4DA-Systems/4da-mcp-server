@@ -26,7 +26,8 @@
 
 import { NotFoundMemory } from "./npm-packument.js";
 import { refreshForm } from "./js-command-effects.js";
-import { withinCallBudget } from "../call-budget.js";
+import { callMemo, withinCallBudget } from "../call-budget.js";
+import { pushTo } from "./push-to.js";
 import { isShellSafeCargoTarget, isShellSafeDir, isShellSafeName, isShellSafeVersion, unsafeDirLabel } from "./shell-safe.js";
 import type { LiveCache } from "./cache.js";
 import type { RateLimiter } from "./rate-limiter.js";
@@ -37,14 +38,13 @@ import { escapeModulePath } from "./go-registry.js";
 import { goBasePath, goPathMajor, goVersionMajor } from "./upgrade-go.js";
 import { advisoryRanges, advisoryAffects, cleanReleases, installableFix, isGoPseudoVersion, isListedVersion, remainsText, isPrereleaseVersion, smallestCleanVersion, type AdvisoryRanges, type CleanTarget } from "./osv-ranges.js";
 import { computeSemverDistance } from "./semver-utils.js";
-import * as fs from "node:fs";
 import * as path from "node:path";
 import { yieldIfDue } from "./yield-point.js";
 import { lockfileFormatOf, lockfileParentIndex, prepareLockfileParents, type LockfileFormat, type ParentEdge } from "./lockfile-parents.js";
 import { cargoHoldWords, cargoPreciseCheck, cargoSmallestResolving, cargoStepCommand, weakDefaultDependencies, workspaceDependencyReq } from "./cargo-precise.js";
 import { cargoWorkspaceManifests } from "./private-configs.js";
-import { compiledRequirements, confinedInclude, parseGoMod, requirementOptions } from "./lockfile-parsers-pygo.js";
-import { requirementFiles } from "./lockfile-parsers-pygo.js";
+import { parseGoMod } from "./lockfile-parsers-pygo.js";
+import { editName, pinFilesOf, RequirementsRead } from "./requirements-read.js";
 import { pyprojectDirectFix } from "./pypi-direct.js";
 import { projectOverride } from "./overrides.js";
 import { yarnWorkspaceMember } from "./yarn-workspace.js";
@@ -61,6 +61,8 @@ import { confirmTargets } from "./batch-confirm.js";
 import { isOsvAdvisoryId, osvAdvisoryId, quoteThirdParty, registryQuote } from "../untrusted-text.js";
 import type { OsvEcosystem, OsvVulnerability } from "./types.js";
 import { osvCacheKey } from "./osv-scanner.js";
+import { projectExists, projectReadFileSync } from "../project-fs.js";
+import { withoutEnd } from "../text-runs.js";
 
 const TIMEOUT_MS = 15_000;
 const ADVISORY_TTL = 6 * 3600;
@@ -68,6 +70,15 @@ const VERSIONS_TTL = 6 * 3600;
 /** A published version's manifest never changes. */
 const VERSION_DEPS_TTL = 30 * 86_400;
 const MAX_OSV_PAGES = 10;
+
+/**
+ * `table[key]` only when the table itself holds the key. A table keyed by a package name read from a registry or a
+ * cache (JSON, so with a prototype) answers for a package named `constructor` or `toString` with Object.prototype's
+ * member otherwise: a function where a requirement list was expected (review 9, the class of F1).
+ */
+function own<T>(table: Record<string, T> | null | undefined, key: string): T | undefined {
+  return table && Object.hasOwn(table, key) ? table[key] : undefined;
+}
 
 /**
  * Bump when the shape of anything this module caches changes (10: npm facts carry `heldSpecs`, audit 6.2.5 D-4;
@@ -79,9 +90,18 @@ const MAX_OSV_PAGES = 10;
  * 17: `heldSpecs` carry wide ranges and npm aliases too, so a v16 entry would read mocha 10.6.0 as holding nothing: round 10, W13).
  */
 const CACHE_VERSION = 17;
+
+/**
+ * A package's advisory list in the cache, named in one place for every reader (review 10, R10M38: the
+ * fetch-time reader kept its own copy of the key). `-2`: a list cached without each record's
+ * `published` (before hold v3.1) would name no fix at all, so it is not read.
+ */
+const advisoryListKey = (ecosystem: string, name: string): string => `fixpath:v${CACHE_VERSION}-2:osv-package:${ecosystem}:${name}`;
 /** How long a crate's yanked releases are kept for the scan's yank check (a1201, N1). */
 const YANKS_TTL = 6 * 3600;
 const crateYanksKey = (name: string) => `fixpath:v${CACHE_VERSION}:crate-yanks:${name}`;
+// A package's advisory list is keyed `v<CACHE_VERSION>-2`: "-2", each advisory keeps its record's `published` time
+// (osv-ranges.ts AdvisoryRanges.published), which the release-age hold reads; a list cached without it is not read.
 /** How long "the registry does not serve this version" is believed: it may be published later. */
 const ABSENT_TTL = 3600;
 
@@ -180,9 +200,33 @@ interface NpmAbbreviatedDoc {
       optionalDependencies?: Record<string, string>;
       peerDependencies?: Record<string, string>;
       peerDependenciesMeta?: Record<string, { optional?: boolean } | undefined>;
+      bundleDependencies?: unknown;
+      bundledDependencies?: unknown;
+      _hasShrinkwrap?: unknown;
     }
   >;
   "dist-tags"?: { latest?: string };
+}
+
+/** What an npm release ships inside its tarball instead of resolving it from the registry (releaseBundles). */
+export interface ReleaseBundles {
+  /** The dependencies it bundles (`bundleDependencies`, `bundledDependencies`; `true`: all of them). */
+  bundled: string[];
+  /** Whether it ships its own lockfile (`_hasShrinkwrap`: an npm-shrinkwrap.json the install follows). */
+  shrinkwrap: boolean;
+}
+
+/** Per sources instance, what releaseDependencies kept of each release it read (P4, D6); releaseBundles reads it. */
+const BUNDLES = new WeakMap<object, Map<string, ReleaseBundles>>();
+
+/**
+ * npm: what release `name@version` ships inside its tarball, which no registry lookup reads (`tap` 15 bundles its
+ * own ws, browserslist and more; `npm` 8 bundles all of its dependencies). Only what `sources.releaseDependencies`
+ * kept from the same document for the same release: it asks nothing itself, so a name refused there (a private
+ * package) is never asked here either. Null when releaseDependencies has not read that release.
+ */
+export function releaseBundles(sources: FixPathSources, name: string, version: string): ReleaseBundles | null {
+  return BUNDLES.get(sources)?.get(`${name}@${version}`) ?? null;
 }
 
 /** How long, and how many, npm documents are kept in memory between the lookups of one plan. */
@@ -305,7 +349,7 @@ export class FixPathSources {
 
   /** Local state only, no lookup: the list is asked for again by the next `packageAdvisories` for it. */
   readonly refreshAdvisoriesOnNextRead = (ecosystem: OsvEcosystem, name: string): void => {
-    this.refreshDue.add(`fixpath:v${CACHE_VERSION}:osv-package:${ecosystem}:${name}`);
+    this.refreshDue.add(advisoryListKey(ecosystem, name));
   };
 
   /**
@@ -315,14 +359,14 @@ export class FixPathSources {
    * An arrow member, as every lookup here is (the private-guard test holds prototype lookups).
    */
   readonly advisoryFetchedAt = (releases: ReadonlyArray<{ ecosystem: OsvEcosystem; name: string; version: string }>): Array<{ answer: string | null; list: string | null }> => {
-    const listKey = (r: { ecosystem: OsvEcosystem; name: string }) => `fixpath:v${CACHE_VERSION}:osv-package:${r.ecosystem}:${r.name}`;
+    const listKey = (r: { ecosystem: OsvEcosystem; name: string }) => advisoryListKey(r.ecosystem, r.name);
     const rows = this.cache.getStaleMany<unknown>([...new Set(releases.flatMap((r) => [osvCacheKey(r), listKey(r)]))]);
     return releases.map((r) => ({ answer: rows.get(osvCacheKey(r))?.fetchedAt ?? null, list: rows.get(listKey(r))?.fetchedAt ?? null }));
   };
 
   /** Every non-withdrawn OSV advisory for a package, as ranges; null when OSV could not be read. */
   async packageAdvisories(ecosystem: OsvEcosystem, name: string): Promise<AdvisoryRanges[] | null> {
-    const key = `fixpath:v${CACHE_VERSION}:osv-package:${ecosystem}:${name}`;
+    const key = advisoryListKey(ecosystem, name);
     const due = this.refreshDue.delete(key);
     const hit = this.cached<AdvisoryRanges[]>(key);
     if (hit && !due) return hit;
@@ -399,8 +443,8 @@ export class FixPathSources {
   async parentRequirements(ecosystem: OsvEcosystem, parent: string, parentVersion: string, dep: string): Promise<string[] | null> {
     if (ecosystem === "crates.io") {
       const sparse = await this.cratesSparse(parent);
-      const deps = sparse?.reqs[parentVersion];
-      return deps ? (deps[dep] ?? []).map((d) => d.req) : null;
+      const deps = own(sparse?.reqs, parentVersion);
+      return deps ? (own(deps, dep) ?? []).map((d) => d.req) : null;
     }
     if (ecosystem !== "npm") return null;
     const key = `fixpath:v${CACHE_VERSION}:npm-version-deps:${parent}@${parentVersion}`;
@@ -414,7 +458,8 @@ export class FixPathSources {
       deps = { ...release.optionalDependencies, ...release.dependencies };
       this.store(key, deps, "npm", VERSION_DEPS_TTL);
     }
-    return typeof deps[dep] === "string" ? [deps[dep]] : [];
+    const req = own(deps, dep);
+    return typeof req === "string" ? [req] : [];
   }
 
   /**
@@ -432,7 +477,7 @@ export class FixPathSources {
     if (ecosystem === "crates.io") {
       const sparse = await this.cratesSparse(parent);
       if (!sparse) return null;
-      return Object.fromEntries(Object.entries(sparse.reqs).map(([v, deps]) => [v, { reqs: (deps[dep] ?? []).map((d) => d.req), peer: false }]));
+      return Object.fromEntries(Object.entries(sparse.reqs).map(([v, deps]) => [v, { reqs: (own(deps, dep) ?? []).map((d) => d.req), peer: false }]));
     }
     if (ecosystem !== "npm") return null;
     // "-peers": entries written before `alsoPeer` existed never answer for it.
@@ -443,8 +488,8 @@ export class FixPathSources {
     if (!doc) return null;
     const out: RequirementHistory = {};
     for (const [version, m] of Object.entries(doc.versions ?? {})) {
-      const req = m?.dependencies?.[dep] ?? m?.optionalDependencies?.[dep];
-      const peer = m?.peerDependencies?.[dep];
+      const req = own(m?.dependencies, dep) ?? own(m?.optionalDependencies, dep);
+      const peer = own(m?.peerDependencies, dep);
       out[version] =
         typeof req === "string"
           ? { reqs: [req], peer: false, ...(typeof peer === "string" ? { alsoPeer: true as const } : {}) }
@@ -461,13 +506,22 @@ export class FixPathSources {
    * name -> range), from the same cached document and record as parentRequirements; null when unread.
    */
   async releaseDependencies(name: string, version: string): Promise<Record<string, string> | null> {
-    const key = `fixpath:v${CACHE_VERSION}:npm-version-deps:${name}@${version}`;
-    const hit = this.cached<Record<string, string>>(key);
-    if (hit) return hit;
+    const key = `fixpath:v${CACHE_VERSION}:npm-release-deps:${name}@${version}`;
+    const kept = (bundles: ReleaseBundles) => (BUNDLES.get(this) ?? BUNDLES.set(this, new Map()).get(this)!).set(`${name}@${version}`, bundles);
+    const hit = this.cached<{ deps: Record<string, string>; bundles: ReleaseBundles }>(key);
+    if (hit) {
+      kept(hit.bundles);
+      return hit.deps;
+    }
     const release = (await this.npmDocument(name))?.versions?.[version];
     if (!release) return null;
     const deps = { ...release.optionalDependencies, ...release.dependencies };
-    this.store(key, deps, "npm", VERSION_DEPS_TTL);
+    // Kept with the dependencies, from the same document (P4, D6): read by releaseBundles, which asks nothing itself.
+    const declared = release.bundleDependencies ?? release.bundledDependencies;
+    const bundled = declared === true ? Object.keys(release.dependencies ?? {}) : Array.isArray(declared) ? declared.filter((n): n is string => typeof n === "string") : [];
+    const bundles = { bundled, shrinkwrap: release._hasShrinkwrap === true };
+    this.store(key, { deps, bundles }, "npm", VERSION_DEPS_TTL);
+    kept(bundles);
     return deps;
   }
 
@@ -669,7 +723,10 @@ export class FixPathSources {
           if (byDefault.length > 0) out.defaultDeps![entry.vers] = byDefault;
           const weak = [...weakDefaultDependencies(entry)].filter((d) => optional.has(d)).map((d) => optional.get(d)!);
           if (weak.length > 0) out.weakDeps![entry.vers] = weak;
-          const reqs: Record<string, CrateDepReq[]> = {};
+          // Keyed by crate name, with no prototype: a crate named `constructor` is a name like any other. On a plain
+          // object `reqs[crate] ??= []` found Object.prototype's member, the push threw, and the release's whole
+          // index line was dropped as malformed (review 9, the class of F1).
+          const reqs: Record<string, CrateDepReq[]> = Object.create(null) as Record<string, CrateDepReq[]>;
           for (const d of entry.deps ?? []) {
             if (d.kind === "dev") continue;
             const crate = d.package ?? d.name;
@@ -1647,21 +1704,30 @@ function npmDirectRefresh(manager: NpmManager, name: string): string {
 /** How far up from a project directory a workspace lockfile is looked for (the app's MAX_LOCKFILE_ASCENT). */
 const MAX_LOCKFILE_ASCENT = 6;
 
-/** The npm-family tool whose lockfile holds the project at `dir`, nearest directory first (yarn, pnpm, npm, as the app). */
+/**
+ * The npm-family tool whose lockfile holds the project at `dir`, nearest directory first (yarn, pnpm, npm, as the app).
+ * Asked for every vulnerable direct dependency of a project, and the answer is the project's: worked out once for the
+ * running tool call (up to 21 existence checks and a read of yarn.lock each time; with 400 direct dependencies in 15
+ * projects that was 3 of the 13 s a plan took: review C2 of 2026-12-27, F6).
+ */
 function npmManager(dir: string): NpmManager | null {
+  return callMemo(`fix-paths npm manager\0${path.resolve(dir)}`, () => npmManagerNow(dir));
+}
+
+function npmManagerNow(dir: string): NpmManager | null {
   let here = path.resolve(dir);
   for (let i = 0; i <= MAX_LOCKFILE_ASCENT; i++) {
-    if (fs.existsSync(path.join(here, "yarn.lock"))) {
+    if (projectExists(path.join(here, "yarn.lock"))) {
       let berry = false;
       try {
-        berry = fs.readFileSync(path.join(here, "yarn.lock"), "utf-8").split("\n").slice(0, 12).some((l) => l.startsWith("__metadata:"));
+        berry = projectReadFileSync(path.join(here, "yarn.lock"), "utf-8").split("\n").slice(0, 12).some((l) => l.startsWith("__metadata:"));
       } catch {
         berry = false;
       }
       return berry ? "yarn-berry" : "yarn1";
     }
-    if (fs.existsSync(path.join(here, "pnpm-lock.yaml"))) return "pnpm";
-    if (fs.existsSync(path.join(here, "package-lock.json"))) return "npm";
+    if (projectExists(path.join(here, "pnpm-lock.yaml"))) return "pnpm";
+    if (projectExists(path.join(here, "package-lock.json"))) return "npm";
     const up = path.dirname(here);
     if (up === here) break;
     here = up;
@@ -1669,22 +1735,48 @@ function npmManager(dir: string): NpmManager | null {
   return null;
 }
 
+/**
+ * A manifest's text, read once for the running tool call (callMemo; outside a call, each time). A fix is worked out
+ * for each vulnerable dependency a manifest declares, and each one read the manifest again and parsed the whole of
+ * it again (parsedOnce): 8,000 crates declared in one Cargo.toml, every one vulnerable, kept the server from
+ * answering a ping for 24 s (found beside the answer bound, 2026-12-27; in 6.7.2 too). One call describes one
+ * version of a file.
+ */
 function readText(file: string): string | null {
-  try {
-    return fs.readFileSync(file, "utf-8");
-  } catch {
-    return null;
-  }
+  return callMemo(`fix-paths text\0${file}`, () => {
+    try {
+      return projectReadFileSync(file, "utf-8");
+    } catch {
+      return null;
+    }
+  });
 }
+
+/** `parse(text)`, once for the running tool call for each text of one `kind` (outside a call, each time). */
+function parsedOnce<T>(kind: string, text: string, parse: (text: string) => T): T {
+  const memo = callMemo(`fix-paths parsed ${kind}`, () => new Map<string, { value: T }>());
+  let got = memo.get(text);
+  if (!got) {
+    got = { value: parse(text) };
+    memo.set(text, got);
+  }
+  return got.value;
+}
+
+/** A package.json as JSON, or null when it is none. */
+const packageJsonOnce = (packageJson: string): Record<string, Record<string, unknown> | undefined> | null =>
+  parsedOnce("package.json", packageJson, (text) => {
+    try {
+      return JSON.parse(text) as Record<string, Record<string, unknown> | undefined> | null;
+    } catch {
+      return null;
+    }
+  });
 
 /** The spec `name` is declared with, when exactly one of dependencies / devDependencies / optionalDependencies holds it. */
 export function npmDeclared(packageJson: string, name: string): string | null {
-  let pkg: Record<string, Record<string, unknown> | undefined>;
-  try {
-    pkg = JSON.parse(packageJson);
-  } catch {
-    return null;
-  }
+  const pkg = packageJsonOnce(packageJson);
+  if (pkg === null) return null;
   const found = ["dependencies", "devDependencies", "optionalDependencies"]
     .map((s) => pkg?.[s]?.[name])
     .filter((v): v is string => typeof v === "string");
@@ -1737,12 +1829,12 @@ interface CargoDecl {
   otherSource: boolean;
 }
 
-const unquote = (s: string) => s.trim().replace(/^["']+|["']+$/g, "");
+const unquote = (s: string) => s.trim().replace(/^["']+|(?<!["'])["']+$/g, "");
 const crateKey = (name: string) => name.trim().toLowerCase().replace(/_/g, "-");
 
 /** `[dependencies]`, `[dev-dependencies.foo]`, `[target.'cfg(unix)'.build-dependencies]`, ... */
 function cargoTable(header: string): { kind: CargoDecl["kind"]; target: string | null; key: string | null } | null {
-  const inner = header.replace(/^\[+/, "").replace(/\]+$/, "").trim();
+  const inner = withoutEnd(header.replace(/^\[+/, ""), "]").trim();
   let target: string | null = null;
   let rest = inner;
   if (inner.startsWith("target.")) {
@@ -1769,9 +1861,19 @@ function cargoTable(header: string): { kind: CargoDecl["kind"]; target: string |
 
 /** Every declaration of `crate` in a Cargo.toml (by crate name, so a renamed dependency is found through `package = ...`). */
 export function cargoDeclarations(manifest: string, crate: string): CargoDecl[] {
-  const want = crateKey(crate);
+  return parsedOnce("Cargo.toml", manifest, cargoDeclarationIndex).get(crateKey(crate)) ?? [];
+}
+
+/**
+ * Every declaration of a Cargo.toml, by the crate it declares, in the order written: one pass over the text, and each
+ * entry found by its table and key in one step. Read line by line for each crate asked, with a search of what was
+ * found so far for each line, a manifest of N dependencies cost N squared for one crate and N cubed for a scan.
+ */
+function cargoDeclarationIndex(manifest: string): Map<string, CargoDecl[]> {
   type Fields = { req: string | null; pkg: string | null; workspace: boolean; otherSource: boolean };
-  const found: Array<{ kind: CargoDecl["kind"]; target: string | null; key: string; f: Fields }> = [];
+  type Slot = { kind: CargoDecl["kind"]; target: string | null; key: string; f: Fields };
+  const found: Slot[] = [];
+  const slots = new Map<string, Slot>();
   let table: ReturnType<typeof cargoTable> = null;
   const set = (f: Fields, field: string, value: string) => {
     if (field === "version") f.req = unquote(value);
@@ -1804,10 +1906,12 @@ export function cargoDeclarations(manifest: string, crate: string): CargoDecl[] 
         field = null;
       }
     }
-    let slot = found.find((d) => d.kind === table!.kind && d.target === table!.target && d.key === key);
+    const at = `${table.kind}\0${table.target ?? ""}\0${table.target === null ? 0 : 1}\0${key}`;
+    let slot = slots.get(at);
     if (!slot) {
       slot = { kind: table.kind, target: table.target, key, f: { req: null, pkg: null, workspace: false, otherSource: false } };
       found.push(slot);
+      slots.set(at, slot);
     }
     if (field !== null) set(slot.f, field, v);
     else if (v.trimStart().startsWith("{")) {
@@ -1818,9 +1922,9 @@ export function cargoDeclarations(manifest: string, crate: string): CargoDecl[] 
       }
     } else slot.f.req = unquote(v);
   }
-  return found
-    .filter((d) => crateKey(d.f.pkg ?? d.key) === want)
-    .map((d) => ({ kind: d.kind, target: d.target, key: d.key, req: d.f.req, workspace: d.f.workspace, otherSource: d.f.otherSource }));
+  const byCrate = new Map<string, CargoDecl[]>();
+  for (const d of found) pushTo(byCrate, crateKey(d.f.pkg ?? d.key), { kind: d.kind, target: d.target, key: d.key, req: d.f.req, workspace: d.f.workspace, otherSource: d.f.otherSource });
+  return byCrate;
 }
 
 /** The fix for one Cargo declaration. */
@@ -1866,12 +1970,18 @@ const MAX_MEMBERS_NAMED = 4;
  * manifest is not a workspace root, no member declares this copy, or a requirement could not be read.
  */
 function cargoWorkspaceFix(rootDir: string, rootManifest: string, crate: string, installed: string, target: string): DirectFix | null {
-  if (!/^\s*\[workspace\]\s*(?:#.*)?$/m.test(rootManifest)) return null;
+  if (!/^[^\S\n\r\u2028\u2029]*\[workspace\][^\S\n\r\u2028\u2029]*(?:#.*)?$/m.test(rootManifest)) return null;
   const holding: Array<{ dir: string; req: string; admitsTarget: boolean }> = [];
-  for (const file of cargoWorkspaceManifests(rootDir, rootManifest)) {
+  let memberManifests: string[];
+  try {
+    memberManifests = cargoWorkspaceManifests(rootDir, rootManifest);
+  } catch {
+    return null; // The members are not known (cargo-members.ts): nothing is read from their requirements.
+  }
+  for (const file of memberManifests) {
     let text: string;
     try {
-      text = fs.readFileSync(file, "utf-8");
+      text = projectReadFileSync(file, "utf-8");
     } catch {
       return null;
     }
@@ -1965,20 +2075,21 @@ export function goReplaceFix(goMod: string, name: string, target: string): Direc
 
 /** The edit of the requirements line that pins the package with `==` at `installed` (markers, extras kept). */
 export function pypiDirectInstruction(requirements: string, file: string, name: string, installed: string, target: string): string | null {
-  const lines = requirements.split("\n");
+  return pypiPinInstruction(new RequirementsRead(requirements), file, name, installed, target);
+}
+
+/** pypiDirectInstruction for a file already read: only the lines that pin the name are looked at. */
+function pypiPinInstruction(read: RequirementsRead, file: string, name: string, installed: string, target: string): string | null {
   // Compiled output (pip-compile, and `uv pip compile`, whose header the old check missed, or any
   // file with `# via` annotations) is regenerated from its input: a hand edit is reverted, and an
   // indirect pin conflicts with its parent (audit 6.2.5 A-4). pypi-advice.ts words the re-compile.
-  if (compiledRequirements(requirements)) return null;
-  const norm = (s: string) => s.toLowerCase().replace(/[_.]/g, "-");
-  const want = norm(name);
-  for (const [i, raw] of lines.entries()) {
-    const line = raw.trim();
+  if (read.compiled()) return null;
+  const { lines, at: pinnedOn } = read.linesWithPins();
+  for (const i of pinnedOn.get(editName(name)) ?? []) {
+    const line = lines[i].trim();
     const at = line.indexOf("==");
-    if (at < 0) continue;
     const head = line.slice(0, at);
     const rest = line.slice(at + 2);
-    if (norm((head.split("[")[0] ?? head).trim()) !== want) continue;
     const endAt = rest.search(/[;\\#\s]/);
     const end = endAt < 0 ? rest.length : endAt;
     const version = rest.slice(0, end);
@@ -2023,7 +2134,7 @@ function pypiPinEdit(head: string, tail: string, file: string, name: string, ins
   const marker = comment < 0 ? tail : tail.slice(0, comment);
   // The marker is quoted as written, blanks before the `;` included: the app and this server share
   // the rule vector for this sentence (fc-050), and a quoted line the user can find is the point.
-  const markerText = marker.trim() === "" ? "" : plainMarker(marker) ? marker.replace(/[ \t]+$/, "") : null;
+  const markerText = marker.trim() === "" ? "" : plainMarker(marker) ? withoutEnd(marker, " \t") : null;
   const keep = comment >= 0 ? " (keep the comment that follows it on that line)" : "";
   if (PEP508_HEAD.test(requirement) && markerText !== null) {
     return `change \`${requirement}==${installed}${markerText}\` to \`${requirement}==${target}${markerText}\` in ${where}${keep}`;
@@ -2043,7 +2154,7 @@ export function directFix(projectDir: string, ecosystem: string, name: string, i
       const manager = npmManager(projectDir);
       if (!manager) return null;
       // A yarn workspace member: yarnMemberFix (yarn's up / upgrade do not act on one member alone).
-      if ((manager === "yarn1" || manager === "yarn-berry") && !fs.existsSync(path.join(projectDir, "yarn.lock"))) return yarnMemberFix(projectDir, manager, name, installed, target);
+      if ((manager === "yarn1" || manager === "yarn-berry") && !projectExists(path.join(projectDir, "yarn.lock"))) return yarnMemberFix(projectDir, manager, name, installed, target);
       const json = read("package.json");
       const declared = json === null ? null : npmDeclared(json, name);
       if (declared === null || npmRangeAdmits(declared, installed) !== true) return null;
@@ -2089,23 +2200,11 @@ export function directFix(projectDir: string, ecosystem: string, name: string, i
     }
     case "PyPI": {
       // A pin in a file included with `-r` is declared too, and edited there (audit 7g).
-      const files = ["requirements.txt", "requirements-dev.txt", "requirements/base.txt"];
       // Every requirements file the scan reads declares its pins (requirements-test.txt,
       // requirements/docs.txt): the edit is named in the file that holds the pin.
-      for (const file of requirementFiles(projectDir)) {
-        const rel = path.relative(projectDir, file).replace(/\\/g, "/");
-        if (!files.includes(rel)) files.push(rel);
-      }
-      for (let i = 0; i < files.length && i < 32; i++) {
-        const body = read(files[i]);
-        if (body === null) continue;
-        const instruction = pypiDirectInstruction(body, files[i], name, installed, target);
+      for (const { file, read: requirements } of pinFilesOf(projectDir, "utf8")) {
+        const instruction = pypiPinInstruction(requirements, file, name, installed, target);
         if (instruction) return { instruction };
-        for (const { option, target: inc } of requirementOptions(body)) {
-          const included = option === "r" ? confinedInclude(path.dirname(path.join(projectDir, files[i])), inc, projectDir) : null;
-          const rel = included ? path.relative(projectDir, included).replace(/\\/g, "/") : null;
-          if (rel && !files.includes(rel)) files.push(rel);
-        }
       }
       return pyprojectDirectFix(projectDir, name, installed, target);
     }
@@ -2151,12 +2250,8 @@ function yarnMemberFix(projectDir: string, manager: "yarn1" | "yarn-berry", name
  * it rewrites the members' declarations too).
  */
 function berryAddFlag(packageJson: string, name: string): string | null {
-  let pkg: Record<string, Record<string, unknown> | undefined>;
-  try {
-    pkg = JSON.parse(packageJson);
-  } catch {
-    return null;
-  }
+  const pkg = packageJsonOnce(packageJson);
+  if (pkg === null) return null;
   if (typeof pkg?.peerDependencies?.[name] !== "string") return "";
   return typeof pkg?.devDependencies?.[name] === "string" ? " --dev" : null;
 }
@@ -2168,7 +2263,7 @@ function berryAddFlag(packageJson: string, name: string): string | null {
  */
 function hasWorkspaces(packageJson: string): boolean {
   try {
-    const w = (JSON.parse(packageJson) as { workspaces?: unknown }).workspaces;
+    const w = (packageJsonOnce(packageJson) as { workspaces?: unknown } | null)?.workspaces;
     return Array.isArray(w) ? w.length > 0 : Array.isArray((w as { packages?: unknown } | null)?.packages);
   } catch {
     return false;
@@ -2190,7 +2285,7 @@ export function manualRefreshSteps(format: "yarn" | "bun", name: string): string
 
 /** Whether a pnpm lockfile sits at a workspace root (`pnpm-workspace.yaml` beside it). */
 function isPnpmWorkspaceRoot(lockfile: string): boolean {
-  return fs.existsSync(path.join(path.dirname(lockfile), "pnpm-workspace.yaml"));
+  return projectExists(path.join(path.dirname(lockfile), "pnpm-workspace.yaml"));
 }
 
 /** The refresh command for the project whose lockfile is `lockfile`; null when no command is named for it. */
@@ -2229,7 +2324,7 @@ export function pnpmKeptBy(lockfile: string, name: string, installed: string): s
   // recursive refresh (vue core's json5 -> minimist, upgrade-planner-shared-copy.ts keepsLocked).
   let head = "";
   try {
-    head = fs.readFileSync(lockfile, "utf-8").slice(0, 200);
+    head = projectReadFileSync(lockfile, "utf-8").slice(0, 200);
   } catch {
     return [];
   }
@@ -2248,7 +2343,7 @@ export function pnpmKeptBy(lockfile: string, name: string, installed: string): s
 function pnpmImporterDeclares(lockfile: string, name: string): boolean {
   let content: string;
   try {
-    content = fs.readFileSync(lockfile, "utf-8");
+    content = projectReadFileSync(lockfile, "utf-8");
   } catch {
     return false;
   }
@@ -2279,8 +2374,8 @@ export function pnpmCopyOverride(lockfile: string, name: string, installed: stri
   if (!isShellSafeName(name, "npm") || !isShellSafeVersion(installed) || !isShellSafeVersion(target)) return null;
   const dir = path.dirname(lockfile);
   try {
-    if (/^overrides:/m.test(fs.readFileSync(path.join(dir, "pnpm-workspace.yaml"), "utf-8"))) return null;
-    const pkg = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf-8")) as { pnpm?: { overrides?: Record<string, unknown> } };
+    if (/^overrides:/m.test(projectReadFileSync(path.join(dir, "pnpm-workspace.yaml"), "utf-8"))) return null;
+    const pkg = JSON.parse(projectReadFileSync(path.join(dir, "package.json"), "utf-8")) as { pnpm?: { overrides?: Record<string, unknown> } };
     if (pkg.pnpm !== undefined && (typeof pkg.pnpm !== "object" || pkg.pnpm === null)) return null;
     if (pkg.pnpm?.overrides !== undefined && (typeof pkg.pnpm.overrides !== "object" || pkg.pnpm.overrides === null || `${name}@${installed}` in pkg.pnpm.overrides)) return null;
   } catch {
@@ -2398,7 +2493,7 @@ export async function refreshVerdict(
   if (isCargo && refreshFixes) {
     let content: string;
     try {
-      content = fs.readFileSync(lockfile, "utf-8");
+      content = projectReadFileSync(lockfile, "utf-8");
     } catch {
       return null;
     }

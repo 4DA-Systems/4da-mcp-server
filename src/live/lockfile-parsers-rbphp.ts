@@ -11,11 +11,13 @@
  * (rb-js-rails-6.0, php-js-symfony-demo).
  */
 
-import * as fs from "node:fs";
 import * as path from "node:path";
 import { emptySource, found, InstanceSet, partialRead, unreadableReason, type LockfileProblem, type VersionSource } from "./lockfile-types.js";
+import { publicMirrorHosts } from "./private-configs.js";
 import { sourceLabel, type PrivateIndexEntry } from "./private-packages.js";
 import { readTextFile } from "./text-file.js";
+import { projectExists } from "../project-fs.js";
+import { withoutEnd } from "../text-runs.js";
 
 /** The public RubyGems hosts a `GEM` section's `remote:` may name. */
 const PUBLIC_GEM_HOSTS = new Set(["rubygems.org", "index.rubygems.org", "gems.rubygems.org", "api.rubygems.org"]);
@@ -25,7 +27,7 @@ const PUBLIC_COMPOSER_HOSTS = new Set(["repo.packagist.org", "packagist.org", "a
 const hostOf = (url: unknown): string | null => {
   if (typeof url !== "string") return null;
   try {
-    return new URL(url).hostname.toLowerCase().replace(/\.+$/, "");
+    return withoutEnd(new URL(url).hostname.toLowerCase(), ".");
   } catch {
     return null;
   }
@@ -392,43 +394,138 @@ interface ComposerRepository {
   type: string;
 }
 
-const normaliseRepoUrl = (url: string) => url.trim().toLowerCase().replace(/\.git$/, "").replace(/\/+$/, "");
+const normaliseRepoUrl = (url: string) => withoutEnd(url.trim().toLowerCase().replace(/\.git$/, ""), "/");
 
-/** composer.json `repositories` that are not Packagist (an array or an object of entries; `packagist.org: false` entries skipped). */
-export function composerRepositories(manifest: Record<string, unknown> | null): ComposerRepository[] {
+/**
+ * What stands for the repositories of a composer.json that is there and could not be read: which ones it declares is
+ * not known, so the lock's entries are judged as in a project that declares one (composerPrivate).
+ */
+export const COMPOSER_MANIFEST_UNREAD: ComposerRepository[] = [{ url: "", host: null, type: "unread" }];
+
+/**
+ * composer.json `repositories` that are not Packagist (an array or an object of entries; `packagist.org: false` entries skipped).
+ * `mirrors`: the hosts that only mirror the public registries (the built-in ones and FOURDA_PUBLIC_MIRRORS).
+ */
+export function composerRepositories(manifest: Record<string, unknown> | null, mirrors: ReadonlySet<string> = publicMirrorHosts(process.env)): ComposerRepository[] {
+  return declaredRepositories(manifest, mirrors).repos;
+}
+
+/** composerRepositories, with the hosts of the declared repositories that are mirrors of Packagist (`mirrorHosts`) and are not among them. */
+function declaredRepositories(manifest: Record<string, unknown> | null, mirrors: ReadonlySet<string>): { repos: ComposerRepository[]; mirrorHosts: string[] } {
   const raw = manifest?.repositories;
   const entries = Array.isArray(raw) ? raw : raw && typeof raw === "object" ? Object.values(raw) : [];
   const out: ComposerRepository[] = [];
+  const mirrorHosts: string[] = [];
   for (const e of entries as Array<{ type?: unknown; url?: unknown }>) {
-    if (!e || typeof e !== "object" || typeof e.url !== "string") continue;
+    if (!e || typeof e !== "object") continue;
+    // A repository with no URL (`"type": "package"`, an inline definition): it matches no locked URL, and it
+    // still makes the project one that takes packages from somewhere other than Packagist (composerPrivate, F10).
+    if (typeof e.url !== "string") {
+      if (typeof e.type === "string") out.push({ url: "", host: null, type: e.type });
+      continue;
+    }
     const host = hostOf(e.url);
     if (host && (host === "repo.packagist.org" || host === "packagist.org")) continue;
-    out.push({ url: normaliseRepoUrl(e.url), host, type: typeof e.type === "string" ? e.type : "composer" });
+    const type = typeof e.type === "string" ? e.type : "composer";
+    // A `composer` repository on a host that only mirrors the public registries is Packagist to this reader, as a
+    // mirror is in every other ecosystem: what it serves are Packagist's own packages. A mirror that serves only
+    // metadata writes no notification address into the lock (mirrors.cloud.tencent.com and
+    // repo.huaweicloud.com, read 2026-12-26; mirrors.aliyun.com keeps Packagist's), so with the rule of F10 a
+    // project that names one had every package withheld, with nothing to set that released them.
+    if (type === "composer" && host && mirrors.has(host)) {
+      mirrorHosts.push(host);
+      continue;
+    }
+    out.push({ url: normaliseRepoUrl(e.url), host, type });
   }
-  return out;
+  return { repos: out, mirrorHosts: [...new Set(mirrorHosts)] };
 }
 
 /**
  * Why a composer.lock package is private, or null (review of #64, X2): its dist or source is on a
  * host other than Packagist and the public code hosts (a Satis or Private Packagist server), or it
  * comes from a repository composer.json declares that is not Packagist (a `vcs` repository, even
- * one on GitHub, a `path` or `artifact` one, or a `composer` server).
+ * one on GitHub, a `path` or `artifact` one, a `composer` server, or a `package` definition).
+ *
+ * A URL given as the reason is released where its host is a declared mirror (onDeclaredMirror), so only an address of
+ * a `composer` repository is one: a `git`, `vcs` or `package` repository on a mirror's host is no mirror, and its
+ * package was judged private here and then sent (conformance check of 2026-12-27, Composer 2.10.3; in 6.7.2 too).
+ * `mirrorHosts`: the mirrors composer.json itself declares.
+ *
+ * A `path` or `artifact` repository on this machine is no repository an entry WITHOUT a local address can have come
+ * from (`remote` below leaves it out): Composer locks what such a repository serves with the folder's or the
+ * archive's own path as `dist.url`, of type `path`, `zip` or `tar`, and an address that names no machine is taken
+ * as private by that alone. Counted as a possible source, a `path` repository beside a mirror that writes no
+ * notification address (in composer.json or in Composer's own config.json) had every public package of the project
+ * withheld, with nothing to set that released them, where 6.7.2 checked them (second conformance check of
+ * 2026-12-27, Composer 2.10.3).
  */
-function composerPrivate(entry: ComposerPackage, repos: ComposerRepository[]): string | null {
+function composerPrivate(entry: ComposerPackage, repos: ComposerRepository[], mirrorHosts: readonly string[], mirrors: ReadonlySet<string>): string | null {
+  const remote = repos === COMPOSER_MANIFEST_UNREAD ? repos : repos.filter((r) => !localRepository(r));
   const urls = [entry.dist?.url, entry.source?.url, entry["notification-url"]].filter((u): u is string => typeof u === "string" && u.length > 0);
   for (const url of urls) {
     const n = normaliseRepoUrl(url);
     const host = hostOf(url);
-    const repo = repos.find((r) => n === r.url || n.startsWith(`${r.url}/`) || (r.type !== "vcs" && r.type !== "git" && r.host !== null && r.host === host));
-    if (repo) return sourceLabel(repo.url);
+    const repo = repos.find((r) => r.url !== "" && (n === r.url || n.startsWith(`${r.url}/`) || (r.type !== "vcs" && r.type !== "git" && r.host !== null && r.host === host)));
+    if (repo) return repo.type === "composer" ? sourceLabel(repo.url) : repositoryLabel(repo);
     if (host === null) {
-      // A relative dist URL: a `path` or `artifact` repository, local code.
-      if (entry.dist?.type === "path" || entry.dist?.type === "zip") return `local ${String(entry.dist?.type)} repository`;
+      // A dist address that names no machine: a `path` or `artifact` repository, local code, whatever its type (an
+      // `artifact` repository locks a `.tar.gz` as type `tar`).
+      if (url === entry.dist?.url || entry.dist?.type === "path" || entry.dist?.type === "zip") return localDistLabel(entry.dist?.type);
       continue;
     }
-    if (!PUBLIC_COMPOSER_HOSTS.has(host)) return sourceLabel(url);
+    if (PUBLIC_COMPOSER_HOSTS.has(host)) continue;
+    // Files on a mirror's host that no declared mirror serves: the declared repository's (below), not the mirror's.
+    if (mirrors.has(host) && !mirrorHosts.includes(host) && remote.length > 0 && !servedByPackagist(entry)) continue;
+    return sourceLabel(url);
   }
+  // Every URL is on Packagist or a public code host, and none is under a declared repository's own URL. That
+  // does not make it Packagist's package: a `composer` repository (Satis, a company server) can serve an entry
+  // whose files stay on github.com or bitbucket.org, a `package` repository names any URL, and a `vcs` one may
+  // be written another way than Composer writes it into the lock. Composer 2.8 locked such a package with
+  // exactly those URLs, and its name went to OSV.dev. What Packagist serves carries Packagist's own
+  // `notification-url`; in a project that declares another repository, an entry without it is taken as that
+  // repository's (cloud review 2026-12-22, F10; in 6.7.2 too).
+  if (remote.length > 0 && !servedByPackagist(entry)) return declaredRepositoryLabel(remote, mirrorHosts);
   return null;
+}
+
+/** A `path` or `artifact` repository whose address names no machine: a folder of this one, as Composer takes both. One written with a host is not understood, and stays a repository like any other. */
+const localRepository = (repo: ComposerRepository): boolean => (repo.type === "path" || repo.type === "artifact") && !repo.host;
+
+/** `local zip repository`: the reason for an entry whose dist is a file or folder of this machine (a type that is no plain word is not repeated). */
+const localDistLabel = (type: unknown): string => (typeof type === "string" && /^[a-z-]{1,20}$/.test(type) ? `local ${type} repository` : "local repository");
+
+/** A repository that is no `composer` one, in words that are no URL: `the "git" repository https://...` (a type that is no plain word, and a location with no host, are not repeated). */
+function repositoryLabel(repo: ComposerRepository): string {
+  const type = /^[a-z-]{1,20}$/.test(repo.type) ? `the "${repo.type}" repository` : "a repository";
+  return `${type} ${repo.host ? sourceLabel(repo.url) : "composer.json declares"}`;
+}
+
+/**
+ * How "a repository composer.json declares" is said for an entry that carries no notification address of Packagist's:
+ * with the repositories named (three at most), and with what releases the package, where anything does: naming the
+ * host of a `composer` repository that only mirrors Packagist. A repository of another type is never taken as one, and
+ * beside a mirror composer.json already names no setting tells the mirror's packages from the repository's.
+ * The text completes "<composer.lock> installs it from ..." (lockEntryReason).
+ */
+function declaredRepositoryLabel(repos: ComposerRepository[], mirrorHosts: readonly string[]): string {
+  const lacks = "this lock entry lacks Packagist's notification address, which every package Packagist serves carries";
+  if (repos === COMPOSER_MANIFEST_UNREAD) return `a repository composer.json may declare (composer.json could not be read, so which repositories it declares is not known; ${lacks})`;
+  // A repository whose address names no host (a `vcs` one cloned from a folder, `git@host:path`) is named by its type: a path is not repeated.
+  const names = [...new Set(repos.map((r) => (r.url && r.host ? sourceLabel(r.url) : `a ${/^[a-z-]{1,20}$/.test(r.type) ? `"${r.type}"` : "URL-less"} repository`)))];
+  const listed = names.length > 3 ? `${names.slice(0, 3).join(", ")} and ${names.length - 3} more` : names.join(", ");
+  let release = "";
+  if (mirrorHosts.length > 0) release = `; composer.json also names ${mirrorHosts.slice(0, 3).join(", ")}, which only ${mirrorHosts.length === 1 ? "mirrors" : "mirror"} Packagist and may write no such address either, so the lock does not say which of them it came from, and no setting releases it: a lock written with Packagist in the mirror's place carries the address`;
+  else if (repos.every((r) => r.type === "composer" && r.host)) release = repos.length === 1 ? "; a declared repository that only mirrors Packagist is taken as Packagist once FOURDA_PUBLIC_MIRRORS names its host" : "; it is taken as Packagist's once FOURDA_PUBLIC_MIRRORS names the host of each of these, if they only mirror Packagist";
+  return `a repository composer.json declares (${listed}; ${lacks}${release})`;
+}
+
+/** Whether a composer.lock entry carries Packagist's `notification-url`, which Composer copies into the lock for every package Packagist serves. */
+function servedByPackagist(entry: ComposerPackage): boolean {
+  const notify = entry["notification-url"];
+  const host = typeof notify === "string" ? hostOf(notify) : null;
+  return host === "packagist.org" || host === "repo.packagist.org";
 }
 
 /** A Composer platform requirement (`php`, `ext-json`, `lib-icu`, `composer-plugin-api`): not a package, never locked. */
@@ -454,6 +551,8 @@ const composerKeys = (value: unknown): string[] =>
 export function readComposerLock(
   lock: { packages?: unknown; "packages-dev"?: unknown },
   repos: ComposerRepository[] = [],
+  mirrorHosts: readonly string[] = [],
+  mirrors: ReadonlySet<string> = publicMirrorHosts(process.env),
 ): {
   instances: InstanceSet;
   versions: Map<string, string>;
@@ -488,7 +587,7 @@ export function readComposerLock(
       }
       instances.add(entry.name, version, dev);
       if (!versions.has(entry.name)) versions.set(entry.name, version);
-      const registry = composerPrivate(entry, repos);
+      const registry = composerPrivate(entry, repos, mirrorHosts, mirrors);
       if (registry) privateIndex.push({ name: entry.name, version, registry });
     }
   }
@@ -524,8 +623,8 @@ export function gemfileLockDamage(content: string): string | null {
 export function gemLockfile(cwd: string): string | null {
   const gemfileLock = path.join(cwd, "Gemfile.lock");
   const gemsLocked = path.join(cwd, "gems.locked");
-  if (fs.existsSync(gemsLocked) && (fs.existsSync(path.join(cwd, "gems.rb")) || !fs.existsSync(gemfileLock))) return gemsLocked;
-  return fs.existsSync(gemfileLock) ? gemfileLock : null;
+  if (projectExists(gemsLocked) && (projectExists(path.join(cwd, "gems.rb")) || !projectExists(gemfileLock))) return gemsLocked;
+  return projectExists(gemfileLock) ? gemfileLock : null;
 }
 
 export function resolveRuby(cwd: string): VersionSource {
@@ -543,8 +642,8 @@ export function resolveRuby(cwd: string): VersionSource {
   // gems.rb's pair was read: a Gemfile.lock left beside it is not what Bundler installs, and is said.
   const passedOver = path.join(cwd, "Gemfile.lock");
   /** A Gemfile.lock that is a copy of the gems.locked read: read too, so it is never named unread. */
-  const copy = lockPath !== passedOver && fs.existsSync(passedOver) && sameText(passedOver, content);
-  if (lockPath !== passedOver && fs.existsSync(passedOver) && !copy) {
+  const copy = lockPath !== passedOver && projectExists(passedOver) && sameText(passedOver, content);
+  if (lockPath !== passedOver && projectExists(passedOver) && !copy) {
     problems.push({ file: passedOver, conflict: true, error: "gems.locked was read instead: with a gems.rb present Bundler uses gems.rb and gems.locked, so this file is not what gets installed" });
   }
   // The Gemfile beside it, against what the file records (F1): DEPENDENCIES and every spec.
@@ -613,7 +712,7 @@ function sameText(file: string, text: string): boolean {
 
 /** A manifest beside a lockfile: read, absent, or there and not readable (said, never taken for absent). */
 function readManifest(file: string): { state: "read"; text: string } | { state: "absent" } | { state: "unreadable"; reason: string } {
-  if (!fs.existsSync(file)) return { state: "absent" };
+  if (!projectExists(file)) return { state: "absent" };
   try {
     return { state: "read", text: readTextFile(file) };
   } catch (error) {
@@ -623,7 +722,7 @@ function readManifest(file: string): { state: "read"; text: string } | { state: 
 
 export function resolvePhp(cwd: string): VersionSource {
   const lockPath = path.join(cwd, "composer.lock");
-  if (!fs.existsSync(lockPath)) return emptySource();
+  if (!projectExists(lockPath)) return emptySource();
   // Unreadable or not JSON throws here: resolveVersionSource names the file with the reason.
   const lock = JSON.parse(readTextFile(lockPath)) as unknown;
   // Composer writes both lists, empty or not: JSON with neither is some other file.
@@ -632,7 +731,11 @@ export function resolvePhp(cwd: string): VersionSource {
     return { ...emptySource(), problems: [{ file: lockPath, error: "it is valid JSON but not a composer.lock: it has no `packages` or `packages-dev` list" }] };
   }
   const manifest = composerManifestRead(cwd);
-  const read = readComposerLock(lock as Record<string, unknown>, composerRepositories(manifest.state === "read" ? manifest.json : null));
+  // A composer.json that is there and could not be read: the repositories it declares are not known (F10's rule then
+  // applies as in a project that declares one). With none beside the lock, nothing declares a repository.
+  const mirrors = publicMirrorHosts(process.env);
+  const declared = declaredRepositories(manifest.state === "read" ? manifest.json : null, mirrors);
+  const read = readComposerLock(lock as Record<string, unknown>, manifest.state === "unreadable" ? COMPOSER_MANIFEST_UNREAD : declared.repos, declared.mirrorHosts, mirrors);
   const problems: LockfileProblem[] = [];
   // composer.json against what the lock holds (F1); an entry's requirement with no entry (F4).
   const ahead = manifest.state === "read" ? composerManifestAhead(manifest.json, lock as Record<string, unknown>, read.names) : [];

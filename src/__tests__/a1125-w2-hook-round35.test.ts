@@ -41,7 +41,7 @@ beforeAll(() => {
     { ecosystem: "PyPI", package: "six", version: "1.16.0", verdict: "proceed" },
     { ecosystem: "PyPI", package: "x", version: "1", verdict: "proceed" },
   ];
-  writeFileSync(join(home, "check-ledger.jsonl"), lines.map((l) => JSON.stringify({ t, sv: "6.7.2", ...l })).join("\n") + "\n");
+  writeFileSync(join(home, "check-ledger.jsonl"), lines.map((l) => JSON.stringify({ t, sv: "6.7.3", ...l })).join("\n") + "\n");
   writeFileSync(join(project, "bad.txt"), "requests==2.19.0\n");
 });
 afterAll(() => {

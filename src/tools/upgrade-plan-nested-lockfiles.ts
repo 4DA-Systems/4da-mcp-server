@@ -16,11 +16,12 @@
  * in such a lockfile carries `--workspaces=false`, and its `changes` name that lockfile.
  */
 
-import * as fs from "node:fs";
 import * as path from "node:path";
 import { overrideCommandsOf } from "./upgrade-plan-overrides.js";
 import { npmLockfileOf } from "./upgrade-planner-members.js";
 import { relativeDir } from "./vulnerability-scan-format.js";
+import { projectReadFileSync } from "../project-fs.js";
+import { withoutEnd } from "../text-runs.js";
 
 /** The flag that keeps npm on the lockfile of the directory it runs in. */
 export const OWN_LOCKFILE_FLAG = "--workspaces=false";
@@ -40,17 +41,36 @@ interface Row {
 
 function readJson(file: string): Record<string, unknown> | null {
   try {
-    return JSON.parse(fs.readFileSync(file, "utf8")) as Record<string, unknown>;
+    return JSON.parse(projectReadFileSync(file, "utf8")) as Record<string, unknown>;
   } catch {
     return null;
   }
 }
 
 /** A workspace glob of the root's package.json: a literal path, or one with `*` segments. */
-function globMatches(glob: string, rel: string): boolean {
-  const g = glob.replace(/^\.\//, "").replace(/\/+$/, "");
-  const re = new RegExp(`^${g.split("/").map((s) => (s === "**" ? ".*" : s.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, "[^/]*"))).join("/")}$`);
-  return re.test(rel);
+export function globMatches(glob: string, rel: string): boolean {
+  const g = withoutEnd(glob.replace(/^\.\//, ""), "/");
+  // The places of `rel` reached so far, moved on by one character or one wildcard of the glob at a time: as an
+  // expression (`.*` for each `**`), a glob of thirty `**/` was tried in every way they can share the path out.
+  let at = new Set([0]);
+  for (const [i, segment] of g.split("/").entries()) {
+    for (const c of [...(i > 0 ? ["/"] : []), ...(segment === "**" ? ["**"] : segment.split(""))]) {
+      const next = new Set<number>();
+      for (const p of at) {
+        if (c !== "*" && c !== "**") {
+          if (rel[p] === c) next.add(p + 1);
+          continue;
+        }
+        for (let q = p; !next.has(q); q++) {
+          next.add(q);
+          if (q >= rel.length || (c === "*" ? rel[q] === "/" : /[\n\r\u2028\u2029]/.test(rel[q]))) break;
+        }
+      }
+      if (next.size === 0) return false;
+      at = next;
+    }
+  }
+  return at.has(rel.length);
 }
 
 /**

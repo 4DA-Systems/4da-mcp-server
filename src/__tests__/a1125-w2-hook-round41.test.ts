@@ -463,7 +463,7 @@ describe("F3 a: an Edit of a CRLF configuration file is matched with its line en
     const f = s.file(".npmrc", "fund=false\r\n");
     const r = s.edit(f, "fund=true\n", "fund=false\n");
     expect(r.decision, r.text).toBe("deny");
-    expect(r.text).toContain("could not read");
+    expect(r.text).toContain("the guard could not follow");
   });
   it("a MultiEdit whose steps each use LF", () => {
     const f = s.file(".npmrc", "fund=false\r\naudit=true\r\nloglevel=warn\r\n");

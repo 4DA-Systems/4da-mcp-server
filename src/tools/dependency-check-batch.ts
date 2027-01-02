@@ -19,6 +19,7 @@ import type { AdvisoryFacts, AdvisoryRef, CheckItem } from "./dependency-check-s
 import { compareIn } from "./dependency-check-versions.js";
 import { instanceKey, lookupKey, type ListGap, type Resolved } from "./dependency-check-items.js";
 import type { Lookups, PassContext } from "./dependency-check-lookups.js";
+import { pushTo } from "../live/push-to.js";
 
 /** OSV.dev's batch answer for the releases a pass judges, and the lists it is held against. */
 export interface BatchAnswer {
@@ -60,7 +61,7 @@ export async function queryBatch(ctx: PassContext, lookups: Lookups, items: Reso
   const byInstance = new Map<string, VulnerabilityEntry[]>();
   for (const v of scan.vulnerabilities) {
     const key = instanceKey(v.ecosystem, v.package, v.currentVersion);
-    byInstance.set(key, [...(byInstance.get(key) ?? []), v]);
+    pushTo(byInstance, key, v);
   }
   items.forEach((item, i) => {
     if (!item.unresolved) noteScanFacts(requested[i], item.to, byInstance.get(instanceKey(item.ecosystem, item.package, item.to)));

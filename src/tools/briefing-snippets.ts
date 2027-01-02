@@ -21,6 +21,7 @@ import type { CheckEcosystem } from "../live/release-metadata.js";
 import { noteReadCut, readingStopped } from "../call-budget.js";
 import { checkableSpec } from "./briefing-names.js";
 import { credentialShape, looksLikeSecret } from "./briefing-task-screen.js";
+import { withoutTail } from "../text-runs.js";
 
 /** At most this many snippets (blocks, tables, objects, require blocks) are read in one call. */
 export const MAX_SNIPPETS = 100;
@@ -85,8 +86,8 @@ export function pep508(line: string): { name: string; spec?: string; url?: true 
 }
 
 /** A requirements line with its comment taken off (pip: `#` after a blank, or at the start). */
-const uncomment = (line: string) => line.replace(/(?:^|\s)#.*$/, "");
-const REQ_FILE = /\brequirements[\w.-]*\.(?:txt|in)\b/i;
+const uncomment = (line: string) => withoutTail(line, /(?:^|\s)#/g);
+const REQ_FILE = /\brequirements[\w.-]{0,300}\.(?:txt|in)\b/i;
 const FENCE = /^\s*(`{3,}|~{3,})\s*([\w+.-]*)/;
 
 interface Segment {
@@ -284,7 +285,7 @@ export function readSnippets(task: string): SnippetRead {
       if (late(k)) return;
       const l = tomlUncomment(lines[k]).trim();
       if (!l) continue;
-      const header = /^\[\s*([^[\]]+?)\s*\]$/.exec(l);
+      const header = /^\[\s*([^[\]\s](?:[^[\]]*[^[\]\s])?)\s*\]$/.exec(l);
       if (header) {
         closeEntry();
         table = classify(header[1]);
@@ -297,7 +298,7 @@ export function readSnippets(task: string): SnippetRead {
         table = null;
         continue;
       }
-      const kv = /^("?)([A-Za-z0-9][\w.-]*)\1\s*=\s*(.*)$/.exec(l);
+      const kv = /^("?)([A-Za-z0-9][\w.-]*)\1\s*=\s*(?!\s)(.*)$/.exec(l);
       // An array value may run over the following lines.
       const arrayAt = (value: string): [string, number] => {
         let body = value;
@@ -437,10 +438,10 @@ export function readSnippets(task: string): SnippetRead {
   function goReader(lines: readonly string[]): void {
     for (let k = 0; k < lines.length; k++) {
       if (late(k)) return;
-      const l = lines[k].replace(/\/\/.*$/, "").trim();
+      const l = withoutTail(lines[k], /\/\//g).trim();
       // A require written in a line of its own or in prose ("Require x v1.0.0 in go.mod.").
       let single = false;
-      for (const one of l.matchAll(/\brequire\s+([a-z0-9.-]+\.[a-z]{2,}\/[^\s]+?)\s+(v[\w.+-]+?)(?=[.,;:!?)]*(?:\s|$))/gi)) {
+      for (const one of l.matchAll(/\brequire\s+([a-z0-9.-]+\.[a-z]{2,}\/[^\s]+?)\s+(v[\w.+-]{1,300}?)(?=[.,;:!?)]{0,300}(?:\s|$))/gi)) {
         if (!another()) return;
         push("Go", one[1], one[2]);
         single = true;
@@ -450,7 +451,7 @@ export function readSnippets(task: string): SnippetRead {
       if (!another()) return;
       let j = k + 1;
       for (; j < lines.length && j - k < 2000; j++) {
-        const line = lines[j].replace(/\/\/.*$/, "").trim();
+        const line = withoutTail(lines[j], /\/\//g).trim();
         if (line === ")") break;
         if (!line) continue;
         const e = /^([a-z0-9.-]+\.[a-z]{2,}\/\S+)\s+(v\S+)$/i.exec(line);
@@ -515,7 +516,7 @@ function arrayClosed(body: string): boolean {
 /** An inline table's keys and raw values, or null when it is not one this reader reads. */
 function inlineTable(body: string): Map<string, string> | null {
   const out = new Map<string, string>();
-  const rest = body.replace(/([\w-]+)\s*=\s*("[^"]*"|'[^']*'|true|false|\[[^\]]*\])\s*,?/g, (_m, k: string, v: string) => {
+  const rest = body.replace(/(?<![\w-])([\w-]+)\s*=\s*("[^"]*"|'[^']*'|true|false|\[[^\]]{0,900}\])\s*,?/g, (_m, k: string, v: string) => {
     out.set(k, v.replace(/^'|'$/g, '"'));
     return "";
   });

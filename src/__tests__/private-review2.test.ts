@@ -172,7 +172,8 @@ describe("X2: Ruby and PHP private sources", () => {
         packages: [
           { name: "acme/billing", version: "1.0.0", dist: { type: "zip", url: "https://satis.acme.dev/dist/acme-billing-1.0.0.zip" } },
           { name: "acme/vcs-lib", version: "2.0.0", source: { type: "git", url: "https://github.com/acme/vcs-lib.git" }, dist: { type: "zip", url: "https://api.github.com/repos/acme/vcs-lib/zipball/abc" } },
-          { name: "symfony/yaml", version: "v5.0.0", dist: { type: "zip", url: "https://api.github.com/repos/symfony/yaml/zipball/def" } },
+          // As Composer locks what Packagist serves: with Packagist's notification address (F10, 2026-12-22).
+          { name: "symfony/yaml", version: "v5.0.0", dist: { type: "zip", url: "https://api.github.com/repos/symfony/yaml/zipball/def" }, "notification-url": "https://packagist.org/downloads/" },
         ],
       }),
     );
@@ -191,7 +192,7 @@ describe("X2: Ruby and PHP private sources", () => {
         packages: [
           { name: "acme/a", version: "1.0.0", dist: { type: "zip", url: "https://packages.acme.dev/dists/acme/a/1.0.0/x.zip" } },
           { name: "acme/local", version: "1.0.0", dist: { type: "path", url: "../local" } },
-          { name: "monolog/monolog", version: "2.0.0", dist: { type: "zip", url: "https://api.github.com/repos/Seldaek/monolog/zipball/x" } },
+          { name: "monolog/monolog", version: "2.0.0", dist: { type: "zip", url: "https://api.github.com/repos/Seldaek/monolog/zipball/x" }, "notification-url": "https://packagist.org/downloads/" },
         ],
       },
       repos,

@@ -27,6 +27,7 @@ import { isDevOnlyCopy } from "../live/severity-scope.js";
 import { compareVersions } from "../live/version-compare.js";
 import { scanUnfinishedText, withinCallBudget } from "../call-budget.js";
 import { serverDirectoryRefusal, systemDirectoryProblem } from "./project-scope.js";
+import { pushTo } from "../live/push-to.js";
 
 const capitalise = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 
@@ -133,7 +134,7 @@ function advisoriesPerCopy(rows: VulnerabilityEntry[]): VulnerabilityEntry[] {
   const byCopy = new Map<string, VulnerabilityEntry[]>();
   for (const v of rows) {
     const key = `${v.ecosystem}\u0000${v.package}\u0000${v.currentVersion}`;
-    byCopy.set(key, [...(byCopy.get(key) ?? []), v]);
+    pushTo(byCopy, key, v);
   }
   return [...byCopy.values()].flatMap((copy) => groupAdvisories(copy).map((g) => g.best));
 }
@@ -148,7 +149,12 @@ function nothingChecked(start: number, liveIntel: LiveIntelligence | null, only?
   const root = liveIntel?.getProjectRoot() ?? process.cwd();
   // A system directory is not scanned at all (project-scope.ts): say that, and walk nothing.
   const refused = systemDirectoryProblem(root);
-  const discovery = refused ? null : (liveIntel?.getDiscovery() ?? discoveryFor(root));
+  // The project could not be read (the layer is FAILED): said first, with why (review 9, F1). Read before anything
+  // walks the project again: a project refused for a link to a network path threw from that second walk
+  // (LinkNotFollowed), and this tool alone answered a bare error where the others answer NOT CHECKED with the
+  // reason and the remedy (cloud review 2026-12-22, D1).
+  const failed = liveIntel?.initFailure?.() ?? null;
+  const discovery = refused ? null : (liveIntel?.getDiscovery() ?? (failed ? null : discoveryFor(root)));
   // ecosystem_filter left nothing: the project has dependencies, none of them in that ecosystem.
   // That is "nothing was checked", not a perfect score (it read 100/100 over 0 dependencies).
   const elsewhere = only
@@ -170,8 +176,13 @@ function nothingChecked(start: number, liveIntel: LiveIntelligence | null, only?
           .map((p) => `${p.name} (${p.why})`)
           .join("; ")}${priv.length > 3 ? `; and ${priv.length - 3} more (vulnerability_scan lists each with why)` : ""}.`
       : null;
+  // Dependencies that are no registry release (git, a URL, a local archive): read, and not checked. A project that
+  // holds nothing else was told that no manifest or lockfile was found (review C2 of 2026-12-27; in 6.7.2 too).
+  const notRegistryNote = uncheckedDependenciesLine({ uncheckable: uncheckedSourcesOf(liveIntel).uncheckable ?? [] }, (file) => relativeDir(file, root), { notCovered: false, outOfBounds: false });
   const notes = [
+    ...(failed ? [`NOT CHECKED: ${failed}.`] : []),
     ...(privateNote ? [privateNote] : []),
+    ...(notRegistryNote ? [notRegistryNote] : []),
     ...exclusionNotes(discovery),
     ...lockfileProblemNotes(problems),
     ...[discoveryNote(discovery)].filter((n): n is string => n !== null),

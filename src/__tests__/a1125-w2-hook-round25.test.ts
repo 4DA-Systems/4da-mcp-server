@@ -277,9 +277,9 @@ describe.runIf(process.platform === "win32")("W4: a bare name with a dot is look
 });
 
 describe("W5 g: build metadata in a server version is ignored", () => {
-  it("sv 6.7.2+build.1 counts", () => {
+  it("sv 6.7.3+build.1 counts", () => {
     s.ledger([]);
-    writeFileSync(join(s.home, "check-ledger.jsonl"), JSON.stringify({ t: new Date(Date.now() - 60_000).toISOString(), sv: "6.7.2+build.1", ecosystem: "npm", package: "lodash", version: "4.18.1", verdict: "proceed" }) + "\n");
+    writeFileSync(join(s.home, "check-ledger.jsonl"), JSON.stringify({ t: new Date(Date.now() - 60_000).toISOString(), sv: "6.7.3+build.1", ecosystem: "npm", package: "lodash", version: "4.18.1", verdict: "proceed" }) + "\n");
     expect(bash("npm i lodash@4.18.1").decision).toBe("allow");
   });
 });

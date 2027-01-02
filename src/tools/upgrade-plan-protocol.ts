@@ -21,9 +21,10 @@
  * `yarn up`, `npm pkg set`), the `if_it_fails` that puts the manifest entry back.
  */
 
-import * as fs from "node:fs";
 import * as path from "node:path";
 import { isShellSafeDir, isShellSafeName } from "../live/shell-safe.js";
+import { projectExists, projectReadFileSync } from "../project-fs.js";
+import { callMemo } from "../call-budget.js";
 
 export interface StepProtocol {
   /** Project-relative files the step changes. */
@@ -61,7 +62,7 @@ const joinRel = (dir: string, file: string) => (dir === "." ? file : `${dir}/${f
 
 /** The nearest `file` at or above `dir` (inside `root`), project-relative; else `dir/file`. */
 function nearest(root: string, dir: string, file: string): string {
-  for (const d of upTo(root, path.resolve(root, dir))) if (fs.existsSync(path.join(d, file))) return rel(root, path.join(d, file));
+  for (const d of upTo(root, path.resolve(root, dir))) if (projectExists(path.join(d, file))) return rel(root, path.join(d, file));
   return joinRel(dir, file);
 }
 
@@ -105,9 +106,9 @@ function cargoRestore(manifest: string | null, section: string, key: string): st
       continue;
     }
     if (table !== want) continue;
-    const m = /^\s*"?([A-Za-z0-9_-]+)"?\s*=\s*(.*?)\s*(?:#.*)?$/.exec(line);
+    const m = /^\s*"?([A-Za-z0-9_-]+)"?\s*=([^#]*)/.exec(line);
     if (!m || m[1] !== key) continue;
-    const value = m[2];
+    const value = m[2].trim();
     const simple = /^"([^"]*)"$/.exec(value);
     if (simple) return PLAIN_REQ.test(simple[1]) ? `set the line back to \`${key} = "${simple[1]}"\` in [${section}]` : null;
     const inline = /\bversion\s*=\s*"([^"]*)"/.exec(value);
@@ -120,7 +121,7 @@ function cargoRestore(manifest: string | null, section: string, key: string): st
 /** Reads a file of the project; null when it cannot be read. */
 function readText(file: string): string | null {
   try {
-    return fs.readFileSync(file, "utf8");
+    return projectReadFileSync(file, "utf8");
   } catch {
     return null;
   }
@@ -197,10 +198,11 @@ export function jsStepProtocol(root: string, dir: string, run: string): StepProt
   if (!LOCKS[tool]) return null;
   const manifest = joinRel(dir, "package.json");
   const lockOf = (): string => {
-    for (const d of upTo(root, path.resolve(root, dir))) for (const f of LOCKS[tool]) if (fs.existsSync(path.join(d, f))) return rel(root, path.join(d, f));
+    for (const d of upTo(root, path.resolve(root, dir))) for (const f of LOCKS[tool]) if (projectExists(path.join(d, f))) return rel(root, path.join(d, f));
     return joinRel(dir, LOCKS[tool][0]);
   };
-  const lock = lockOf();
+  // The lockfile a tool writes in a folder is the folder's, whatever the step: found once for the running tool call.
+  const lock = callMemo(`step lockfile\0${tool}\0${path.resolve(root)}\0${dir}`, lockOf);
   const where = isShellSafeDir(manifest) ? manifest : "the package.json of this step's directory";
 
   // An override or resolution chained to its install (Yarn classic resolutions; a pnpm override of
@@ -210,7 +212,7 @@ export function jsStepProtocol(root: string, dir: string, run: string): StepProt
     const files = LOCKS[chained[1]];
     let chainLock = joinRel(dir, files[0]);
     for (const d of upTo(root, path.resolve(root, dir))) {
-      const f = files.find((x) => fs.existsSync(path.join(d, x)));
+      const f = files.find((x) => projectExists(path.join(d, x)));
       if (f) {
         chainLock = rel(root, path.join(d, f));
         break;
@@ -243,7 +245,7 @@ export function jsStepProtocol(root: string, dir: string, run: string): StepProt
   const name = set[1];
   let was: { section: string; spec: string } | null = null;
   try {
-    const pkg = JSON.parse(fs.readFileSync(path.resolve(root, dir, "package.json"), "utf8")) as Record<string, Record<string, unknown> | undefined>;
+    const pkg = JSON.parse(projectReadFileSync(path.resolve(root, dir, "package.json"), "utf8")) as Record<string, Record<string, unknown> | undefined>;
     const found = ["dependencies", "devDependencies", "optionalDependencies"].flatMap((s) => (typeof pkg?.[s]?.[name] === "string" ? [{ section: s, spec: pkg[s]![name] as string }] : []));
     was = found.length === 1 ? found[0] : null;
   } catch {

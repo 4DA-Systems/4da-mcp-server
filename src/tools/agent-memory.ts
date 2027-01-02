@@ -210,7 +210,8 @@ function parseStringList(json: string | null): string[] {
 const ISO_DATE = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?)?(Z|[+-]\d{2}:?\d{2})?$/;
 
 /**
- * An `expires_at` as the recall filter compares it: SQLite's own text form in UTC ("YYYY-MM-DD HH:MM:SS"),
+ * An `expires_at` as the recall filter compares it, and a `since` as get_recent compares it with
+ * `created_at`: SQLite's own text form in UTC ("YYYY-MM-DD HH:MM:SS"),
  * or null when the value is no ISO 8601 date. The filter is a text comparison with `datetime('now')`: a value
  * stored as given that is no date sorts after every date (returned forever), and an ISO value with a `T` sorts
  * after the same day's SQLite time (returned until the date changes). A time with no zone is read as UTC.
@@ -454,10 +455,18 @@ export function executeAgentMemory(
       const since =
         params.since ||
         new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+      // `since` is read as a date and compared in the form created_at is stored in ("YYYY-MM-DD
+      // HH:MM:SS", UTC). Compared as text, the "T" of an ISO value sorts after the space of every time
+      // on its own date, so a memory stored an hour after `since` was never returned, nor any stored on
+      // the default's date after its time (audit 2026-12-20, F-MEM-6).
+      const sinceStored = sqliteExpiry(since);
+      if (sinceStored === null) {
+        return { error: 'since is not a date this tool reads: give an ISO 8601 date or datetime, such as "2027-01-31" or "2027-01-31T12:00:00Z". Nothing was read.' };
+      }
 
       try {
         let where = ` FROM agent_memory WHERE created_at > ?`;
-        const sqlParams: (string | number)[] = [since];
+        const sqlParams: (string | number)[] = [sinceStored];
 
         if (params.filter_agent) {
           where += ` AND agent_type = ?`;

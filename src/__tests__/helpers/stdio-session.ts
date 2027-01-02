@@ -43,6 +43,10 @@ export interface SessionOptions {
   idleAfterListMs?: number;
   /** Before the idle wait, wait (up to `idleAfterListMs` x 20) until stderr contains this: the background init finished. */
   idleUntilStderr?: string;
+  /** Send no tools/list or resources/list: the first tool call runs the init itself (a listing starts it in the background). */
+  skipListing?: boolean;
+  /** Run before each tool call (its index in `calls`): a test changes the project between calls. */
+  beforeCall?: (index: number) => void | Promise<void>;
 }
 
 export const resultText = (r: ToolResult) => (r.content ?? []).map((c) => c.text ?? "").join("\n");
@@ -121,15 +125,16 @@ export async function stdioSession(
   try {
     await rpc("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "1" } });
     child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
-    const tools = ((await rpc("tools/list", {})).result as { tools: { name: string }[] }).tools.map((t) => t.name);
-    const resources = ((await rpc("resources/list", {})).result as { resources: Array<{ uri: string }> }).resources;
+    const tools = options.skipListing ? [] : ((await rpc("tools/list", {})).result as { tools: { name: string }[] }).tools.map((t) => t.name);
+    const resources = options.skipListing ? [] : ((await rpc("resources/list", {})).result as { resources: Array<{ uri: string }> }).resources;
     if (options.idleUntilStderr) {
       const deadline = Date.now() + (options.idleAfterListMs ?? 1_000) * 20;
       while (!stderr.includes(options.idleUntilStderr) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 100));
     }
     if (options.idleAfterListMs) await new Promise((resolve) => setTimeout(resolve, options.idleAfterListMs));
     const results: ToolResult[] = [];
-    for (const [name, args] of calls) {
+    for (const [index, [name, args]] of calls.entries()) {
+      await options.beforeCall?.(index);
       const r = await rpc("tools/call", { name, arguments: args }, `tools/call ${name}`);
       results.push((r.result ?? { isError: true, content: [{ text: JSON.stringify(r.error) }] }) as ToolResult);
     }

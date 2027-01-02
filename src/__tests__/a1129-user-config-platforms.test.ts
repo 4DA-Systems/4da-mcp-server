@@ -66,7 +66,7 @@ describe("a per-user private rule is found where each platform's tool reads it",
         const file = userConfigFile(key, env, platform);
         fs.mkdirSync(path.dirname(file), { recursive: true });
         fs.writeFileSync(file, body);
-        const rules = new PrivatePackageRules([], env);
+        const rules = PrivatePackageRules.read([], env);
         // A private index makes the whole ecosystem's new names private (pythonIndexFor); a scope or a module pattern
         // names its packages (reasonFor). pip's user files are read by the live layer's index check (pipConfigFiles):
         // the file must be on its list for the platform, and its index read.

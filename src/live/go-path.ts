@@ -83,7 +83,7 @@ function canonicalGuess(path: string): string | null {
 
 /** The `module` line of a go.mod body, or null. */
 export function goModModuleLine(body: string): string | null {
-  const m = /^\s*module\s+("?)([^\s"]+)\1\s*(?:\/\/.*)?$/m.exec(body);
+  const m = /^[^\S\n\r\u2028\u2029]*module\s+("?)([^\s"]+)\1\s*(?:\/\/.*)?$/m.exec(body);
   return m ? m[2] : null;
 }
 
