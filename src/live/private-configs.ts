@@ -20,6 +20,7 @@ import { pushAll } from "../array-utils.js";
 import { configTextBound, MAX_CONFIG_CHAIN } from "./config-limits.js";
 import { writtenLabel, type Located } from "./env-text.js";
 import { iniEntries, tomlPaths, tomlStringValue, tomlValueStrings, type TomlPath } from "./registry-spellings.js";
+import { tomlStringValues } from "./toml-strings.js";
 import { readRuleFile } from "./text-file.js";
 import { cargoMemberDirs, fromDriveFolder, WorkspaceMembersNotRead, type MemberHooks } from "./cargo-members.js";
 import { pipOptionWords, stripPipComment } from "./requirements-lines.js";
@@ -883,11 +884,15 @@ export function privateDirectReference(location: string): boolean {
  */
 export function pep508DirectReferences(content: string): Array<{ name: string; location: string }> {
   const out: Array<{ name: string; location: string }> = [];
-  for (const s of tomlStrings(content)) {
+  const { paths } = tomlPaths(content);
+  // Three readings, each name by any of them. The first pairs the quotes of the whole text and knows no comment: after
+  // `# fits a 27" screen` it took the text between two strings for a string, and every reference below was lost (2027-01-02).
+  const strings = new Set([...tomlStrings(content), ...content.split("\n").flatMap(tomlStrings), ...(tomlStringValues(content) ?? []).map(({ value }) => value)]);
+  for (const s of strings) {
     const m = /^\s*([A-Za-z0-9][A-Za-z0-9._-]*)(?:\s*\[[^\]]*\])?\s*@\s*((?:git\+)?[a-z][a-z0-9+.-]*:\S+)/i.exec(s);
     if (m) out.push({ name: m[1], location: m[2] });
   }
-  const dependencies = tomlPaths(content).paths.filter(({ path }) => path.some((part) => /dependenc|requires/i.test(part)));
+  const dependencies = paths.filter(({ path }) => path.some((part) => /dependenc|requires/i.test(part)));
   for (const s of dependencies.flatMap(({ value }) => tomlValueStrings(value))) {
     const filled = /^\s*([A-Za-z0-9][A-Za-z0-9._-]*)(?:\s*\[[^\]]*\])?\s*@\s*((?:[a-z]+\+)?\$?\{\S+)/i.exec(s);
     if (filled) out.push({ name: filled[1], location: filled[2] });

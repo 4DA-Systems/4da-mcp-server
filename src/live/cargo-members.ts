@@ -86,7 +86,11 @@ const MOST_ENTRIES_CHARGED = 2_048;
 /** A workspace root's members were not listed: `reason` completes "<Cargo.toml> ...". */
 export class WorkspaceMembersNotRead extends Error {
   constructor(readonly reason: string) {
+    // With no stack, which nobody reads: thrown for each of 15,000 refused `members`, the stacks were 3 s of 5 (2027-01-02).
+    const frames = Error.stackTraceLimit;
+    Error.stackTraceLimit = 0;
     super(reason);
+    Error.stackTraceLimit = frames;
     this.name = "WorkspaceMembersNotRead";
   }
 }

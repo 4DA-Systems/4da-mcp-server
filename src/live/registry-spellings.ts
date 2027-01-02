@@ -631,8 +631,11 @@ export function tomlDependencyEntries(content: string, kind: "cargo" | "pyprojec
   const segment = (s: string | undefined) => (s ?? "").toLowerCase().replace(/_/g, "-");
   const deps = (s: string | undefined) => /^(?:dev-|build-)?dependencies$/.test(segment(s));
   const seen = new Set<string>();
-  for (const { path: at } of read.paths) {
+  let listed = 0;
+  for (const { path: at, value } of read.paths) {
     const s = at.map(segment);
+    // The lists of requirements too, which the line reader misses behind `[project] # a comment` (2027-01-02).
+    if (kind === "pyproject" && /^(?:project\0dependencies|(?:project\0optional-dependencies|dependency-groups|tool\0pdm\0dev-dependencies)\0[^\0]+|tool\0uv\0dev-dependencies)$/.test(s.join("\0"))) listed += tomlValueStrings(value).length;
     // Where the dependency's own key is.
     let key = -1;
     if (kind === "cargo") key = deps(at[0]) ? 1 : s[0] === "workspace" && deps(at[1]) ? 2 : s[0] === "target" && deps(at[2]) ? 3 : -1;
@@ -641,7 +644,7 @@ export function tomlDependencyEntries(content: string, kind: "cargo" | "pyprojec
     if (key < 0 || at.length <= key || (kind === "pyproject" && s[key] === "python")) continue;
     seen.add(at.slice(0, key + 1).join("\0"));
   }
-  return seen.size;
+  return seen.size + listed;
 }
 
 /** A TOML string's text: a basic string with its escapes read, a literal or multi-line one as written; `$NAME` with no quotes as itself; null for no string. */

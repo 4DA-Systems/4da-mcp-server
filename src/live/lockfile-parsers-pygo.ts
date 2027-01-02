@@ -1685,6 +1685,9 @@ function pastLooks(looks: IncludeLooks): string | null {
  * is added to `inputs`: what is private changes when one of them does (resolveGroupSteps watches them).
  */
 export function requirementIndexOptions(file: string, root: string, inputs: Set<string> = new Set()): IndexOptions {
+  // A file pip's settings name is read outside of a folder's reading: its hidden includes are counted for it alone, not
+  // for the life of the server (past the bound every name was withheld until a restart: 2027-01-02).
+  if (folderLooks === null) return withFolderLooks(() => requirementIndexOptions(file, root, inputs));
   let texts: readonly string[] = [""];
   try {
     texts = [readTextFile(file)];

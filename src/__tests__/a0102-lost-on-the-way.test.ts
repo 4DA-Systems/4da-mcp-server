@@ -9,11 +9,13 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { LiveIntelligence } from "../live/index.js";
-import { cargoMembersByLines, strayedMembers } from "../live/cargo-members.js";
-import { readRequirementsFile } from "../live/lockfile-parsers-pygo.js";
+import { cargoMembersByLines, strayedMembers, WorkspaceMembersNotRead } from "../live/cargo-members.js";
+import { readRequirementsFile, requirementIndexOptions } from "../live/lockfile-parsers-pygo.js";
 import type { LockfileProblem } from "../live/lockfile-types.js";
 import { resetPrivateGuard } from "../live/private-guard.js";
-import { parseYamlLines } from "../live/private-packages.js";
+import { tomlDependencyEntries } from "../live/registry-spellings.js";
+import { pep508DirectReferences } from "../live/private-configs.js";
+import { manifestPrivateSources, parseYamlLines } from "../live/private-packages.js";
 import { scanProjectTree, treeResolutionGroups } from "../project-tree.js";
 
 let root: string;
@@ -40,6 +42,69 @@ function open(ecosystem: string, names: string[], files: Record<string, string>)
     live.dispose();
   }
 }
+
+describe("a quote that opens no string, above a direct reference in pyproject.toml", () => {
+  const REF = "zq-g @ git+https://zq.invalid/g.git";
+  const SCREEN = '[tool.ruff]\nline-length = 100 # fits a 27" screen\n';
+  const REGEX = "[tool.towncrier]\nregex = '''\n(?x) ^v \\\n  [0-9]+\n'''\n";
+  const DEPS = `[project]\nname = "app"\nversion = "1"\ndependencies = [\n  "idna>=3",\n  "${REF}",\n]\n`;
+  const names = (text: string) => pep508DirectReferences(text).map((ref) => ref.name);
+  it("neither the private name is sent nor the public one withheld", () => {
+    expect(open("PyPI", ["zq-g", "idna"], { "pyproject.toml": SCREEN + REGEX + DEPS })).toEqual(["idna"]);
+  });
+  const texts: Record<string, string> = {
+    "a comment and a line that ends in a backslash": SCREEN + REGEX + DEPS,
+    "the other way round": REGEX + SCREEN + DEPS,
+    "a comment alone": SCREEN + DEPS,
+    "an apostrophe in a comment": "# it's ours\n" + DEPS.replaceAll('"', "'"),
+    "a comment inside the array": DEPS.replace('"idna>=3",', '"idna>=3", # 27"'),
+    "a quote in a text of several lines": `[tool.x]\na = '''\n27" \\\n'''\n${DEPS}`,
+    "a comment that ends in a backslash": `# 27" \\\n${DEPS}`,
+    "the reference in a text of several lines": `${SCREEN}[project]\ndependencies = ["""\n${REF}""", """zq-\\\n  h @ git+https://zq.invalid/h.git"""]\n`,
+  };
+  for (const [name, text] of Object.entries(texts)) {
+    it(name, () => {
+      expect(names(text)[0]).toBe("zq-g");
+      fs.writeFileSync(path.join(root, "pyproject.toml"), text);
+      expect(manifestPrivateSources(root, "PyPI").map((one) => one.name)).toContain("zq-g");
+    });
+  }
+  it("a name written over two lines, and one whose quote closes a line late", () => {
+    expect(names(texts["the reference in a text of several lines"])).toEqual(["zq-g", "zq-h"]);
+    expect(names(`x = y z\ndependencies = ["${REF}\n"]\n`)).toEqual(["zq-g"]);
+    expect(names(`${SCREEN}x = "\\d"\n${DEPS}`)).toEqual(["zq-g"]);
+  });
+  for (const [name, text] of Object.entries({
+    "Hatch's folder": `[project] # ours\nname = "app"\ndependencies = ["idna", "zq-g @ {root:uri}/../zq-g"]\n`,
+    "a git address": `[project] # ours\nname = "app"\ndependencies = ["idna", "${REF}"]\n`,
+    "an optional one": `[project.optional-dependencies] # ours\nx = ["idna", "${REF}"]\n`,
+    "a group": `[dependency-groups] # ours\nx = ["idna", "${REF}"]\n`,
+    "a group of PDM": `[tool.pdm.dev-dependencies]\nx = ["idna", "${REF}"]\n`,
+    "uv's own": `[tool.uv] # ours\ndev-dependencies = ["idna", "${REF}"]\n`,
+  })) {
+    it(`a project by its lists alone, in a spelling the line reader passes: ${name}`, () => {
+      expect(tomlDependencyEntries(text, "pyproject")).toBe(2);
+      expect(open("PyPI", ["zq-g", "idna"], { "pyproject.toml": text })).toEqual(["idna"]);
+    });
+  }
+  it("empty lists, and other lists, are no dependencies", () => {
+    expect(tomlDependencyEntries(`[project] # a\ndependencies = []\nkeywords = ["a"]\n[tool.uv]\nenvironments = ["a"]\n`, "pyproject")).toBe(0);
+  });
+  it("each name once", () => {
+    expect(names(DEPS)).toEqual(["zq-g"]);
+  });
+});
+
+describe("what was counted or thrown more than once", () => {
+  it("hidden includes of a file read by itself are counted for that reading", () => {
+    fs.writeFileSync(path.join(root, "c.txt"), Array.from({ length: 300 }, (_, n) => `y==1 \\\n-r n${n}.txt\n`).join(""));
+    for (let n = 0; n < 5; n++) expect(requirementIndexOptions(path.join(root, "c.txt"), root).unread).toEqual([]);
+  });
+  it("a refused pattern is thrown with no stack, and other errors keep theirs", () => {
+    expect(new WorkspaceMembersNotRead("names x").stack).not.toContain("    at ");
+    expect(new Error("x").stack).toContain("    at ");
+  });
+});
 
 describe("a flow value in .yarnrc.yml with a bracket that is text, or that never closes", () => {
   const SERVER = "npmRegistryServer: https://zq.invalid/npm";
