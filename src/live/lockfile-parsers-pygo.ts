@@ -1622,7 +1622,22 @@ interface Included {
   /** Whether it is there, once that was asked. */
   there?: boolean;
 }
-const newLooks = (timed = true): IncludeLooks => ({ found: new Map(), said: new Set(), pins: new Map(), files: 1, until: timed ? INCLUDE_CLOCK.now() + INCLUDE_READ_MS : Number.POSITIVE_INFINITY });
+const newLooks = (timed = true): IncludeLooks => ({ found: new Map(), said: new Set(), pins: new Map(), files: 1, until: timed ? Math.min(INCLUDE_CLOCK.now() + INCLUDE_READ_MS, settingsUntil) : Number.POSITIVE_INFINITY });
+/** Until when the files pip's settings name are read, all of them together (readingPipFiles). */
+let settingsUntil = Number.POSITIVE_INFINITY;
+/**
+ * `read` reads every file pip's settings name (`constraint =`, PIP_REQUIREMENT): one count of hidden includes and one clock for
+ * them all, set back at the next reading. Counted for each file, 60 files of 999 includes held the server for 16 s; counted for
+ * the life of the server, every name was withheld in the end (reviews of 2027-01-02).
+ */
+export function readingPipFiles<T>(read: () => T): T {
+  settingsUntil = INCLUDE_CLOCK.now() + INCLUDE_READ_MS;
+  try {
+    return withFolderLooks(read);
+  } finally {
+    settingsUntil = Number.POSITIVE_INFINITY;
+  }
+}
 /** Of the reading of pins, by the set of files it has read (counted alone: the clock is the other reading's). */
 const includeLooks = new WeakMap<Set<string>, IncludeLooks>();
 /** lookFor's answers while the files of one folder are read (pythonFolder), by the folder that is read and where the include is; null outside of that. */
@@ -1685,9 +1700,6 @@ function pastLooks(looks: IncludeLooks): string | null {
  * is added to `inputs`: what is private changes when one of them does (resolveGroupSteps watches them).
  */
 export function requirementIndexOptions(file: string, root: string, inputs: Set<string> = new Set()): IndexOptions {
-  // A file pip's settings name is read outside of a folder's reading: its hidden includes are counted for it alone, not
-  // for the life of the server (past the bound every name was withheld until a restart: 2027-01-02).
-  if (folderLooks === null) return withFolderLooks(() => requirementIndexOptions(file, root, inputs));
   let texts: readonly string[] = [""];
   try {
     texts = [readTextFile(file)];

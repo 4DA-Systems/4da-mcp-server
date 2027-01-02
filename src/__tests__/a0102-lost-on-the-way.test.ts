@@ -7,10 +7,10 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LiveIntelligence } from "../live/index.js";
 import { cargoMembersByLines, strayedMembers, WorkspaceMembersNotRead } from "../live/cargo-members.js";
-import { readRequirementsFile, requirementIndexOptions } from "../live/lockfile-parsers-pygo.js";
+import { INCLUDE_CLOCK, INCLUDE_READ_MS, readingPipFiles, readRequirementsFile, requirementIndexOptions } from "../live/lockfile-parsers-pygo.js";
 import type { LockfileProblem } from "../live/lockfile-types.js";
 import { resetPrivateGuard } from "../live/private-guard.js";
 import { tomlDependencyEntries } from "../live/registry-spellings.js";
@@ -90,15 +90,42 @@ describe("a quote that opens no string, above a direct reference in pyproject.to
   it("empty lists, and other lists, are no dependencies", () => {
     expect(tomlDependencyEntries(`[project] # a\ndependencies = []\nkeywords = ["a"]\n[tool.uv]\nenvironments = ["a"]\n`, "pyproject")).toBe(0);
   });
+  it("a command in a text of several lines is no dependency, in a file that is TOML", () => {
+    const tox = `[tool.tox]\nlegacy_tox_ini = """\n[testenv]\ncommands = pip install "idna @ git+https://github.com/kjd/idna"\n"""\n`;
+    expect(open("PyPI", ["zq-g", "idna"], { "pyproject.toml": tox + DEPS })).toEqual(["idna"]);
+    expect(open("PyPI", ["zq-g", "idna"], { "pyproject.toml": `${tox}x = "\\d"\n${DEPS}` })).toEqual([]);
+  });
   it("each name once", () => {
     expect(names(DEPS)).toEqual(["zq-g"]);
   });
 });
 
 describe("what was counted or thrown more than once", () => {
+  it("the files pip's settings name are read under one bound, set back at the next reading", () => {
+    const files: Record<string, string> = { "requirements.txt": "idna==3.7\n", ".venv/pyvenv.cfg": "home = x\n" };
+    const names = Array.from({ length: 12 }, (_, n) => `c${n}.txt`);
+    const conf = `[global]\nconstraint =\n${names.map((n) => `    ${n}\n`).join("")}`;
+    files[".venv/pip.conf"] = conf;
+    for (const name of names) files[name] = Array.from({ length: 50 }, (_, n) => `y==1 \\\n-r ${name}-${n}.txt\n`).join("");
+    for (let n = 0; n < 3; n++) expect(open("PyPI", ["idna"], files)).toEqual(["idna"]);
+    for (const name of names) files[name] = Array.from({ length: 100 }, (_, n) => `y==1 \\\n-r ${name}-${n}.txt\n`).join("");
+    expect(open("PyPI", ["idna"], files)).toEqual([]);
+  });
+  it("and under one clock", () => {
+    fs.writeFileSync(path.join(root, "c.txt"), "-r d.txt\n");
+    fs.writeFileSync(path.join(root, "d.txt"), "six==1\n");
+    const now = vi.spyOn(INCLUDE_CLOCK, "now").mockReturnValue(0);
+    try {
+      const read = () => requirementIndexOptions(path.join(root, "c.txt"), root).unread.length;
+      const seen = readingPipFiles(() => [read(), now.mockReturnValue(INCLUDE_READ_MS + 1) && read()]);
+      expect([...seen, read()]).toEqual([0, 1, 0]);
+    } finally {
+      now.mockRestore();
+    }
+  });
   it("hidden includes of a file read by itself are counted for that reading", () => {
     fs.writeFileSync(path.join(root, "c.txt"), Array.from({ length: 300 }, (_, n) => `y==1 \\\n-r n${n}.txt\n`).join(""));
-    for (let n = 0; n < 5; n++) expect(requirementIndexOptions(path.join(root, "c.txt"), root).unread).toEqual([]);
+    for (let n = 0; n < 5; n++) expect(readingPipFiles(() => requirementIndexOptions(path.join(root, "c.txt"), root)).unread).toEqual([]);
   });
   it("a refused pattern is thrown with no stack, and other errors keep theirs", () => {
     expect(new WorkspaceMembersNotRead("names x").stack).not.toContain("    at ");

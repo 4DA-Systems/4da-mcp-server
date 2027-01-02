@@ -125,7 +125,7 @@ import {
 import { iniEntries, type LineSet, physicalLines, rawRegistryUrls, registryLikeKey, registryNetHits, tomlPaths, tomlStringValue, tomlValueStrings, yamlUnescape, yarn1RcEntries, type IniEntry, type NetCandidate, type TomlPath, type TomlRead, type Yarn1Entry } from "./registry-spellings.js";
 import { BUN_DOTENV, BUN_DOTENV_FILES, dotenvRegistry, dotenvUnknown, PIPENV_DOTENV } from "./dotenv-registry.js";
 import { envFileVariables } from "./yarn-env-files.js";
-import { requirementIndexOptions } from "./lockfile-parsers-pygo.js";
+import { readingPipFiles, requirementIndexOptions } from "./lockfile-parsers-pygo.js";
 import { projectExists, projectReaddirSync, projectRealpathNative, projectRealpathSync } from "../project-fs.js";
 import { fileNameKey } from "./file-names.js";
 import { pathReachPlatform } from "../path-reach.js";
@@ -2427,15 +2427,17 @@ export class PrivatePackageRules {
     pushAll(optionFiles, pipEnv.files);
     // The files those settings name, read for their index options as an include is. One that could not be read: the index is not known.
     let pipUnknown: PrivateSetting | null = null;
-    for (const { file, from, env: named } of optionFiles) {
-      const options = guard(PYPI, named ? `the file ${from} names` : `${file}, which ${from} names`, null, () => CONFIG_READERS.pipOptionFile(file, from, dirs, (f) => this.inputs.set(f, fileSignature(f)), named === true));
-      if (!options) continue;
-      if (options.unknown && !pipUnknown) pipUnknown = options.unknown;
-      // An index written in that file is shown as written, one with a `${NAME}` in it too, the variable named (S4).
-      const through = (l: Located) => (typeof l === "string" ? "" : ` through ${shownVariables(l.used)}, read from this server's environment`);
-      for (const index of options.indexes) noteIndex(index, `--index-url in ${options.file}${through(index)}, which ${from} names`);
-      pushAll(extra, options.extra.map((e) => ({ url: e, from: `${options.file}${through(e)}, which ${from} names` })));
-    }
+    readingPipFiles(() => {
+      for (const { file, from, env: named } of optionFiles) {
+        const options = guard(PYPI, named ? `the file ${from} names` : `${file}, which ${from} names`, null, () => CONFIG_READERS.pipOptionFile(file, from, dirs, (f) => this.inputs.set(f, fileSignature(f)), named === true));
+        if (!options) continue;
+        if (options.unknown && !pipUnknown) pipUnknown = options.unknown;
+        // An index written in that file is shown as written, one with a `${NAME}` in it too, the variable named (S4).
+        const through = (l: Located) => (typeof l === "string" ? "" : ` through ${shownVariables(l.used)}, read from this server's environment`);
+        for (const index of options.indexes) noteIndex(index, `--index-url in ${options.file}${through(index)}, which ${from} names`);
+        pushAll(extra, options.extra.map((e) => ({ url: e, from: `${options.file}${through(e)}, which ${from} names` })));
+      }
+    });
     const chosen = pipIndex as PipSetting | null;
     const pipLabel = (s: PipSetting): PrivateSetting => ({
       ...(typeof s.url !== "string"

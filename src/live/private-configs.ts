@@ -885,9 +885,11 @@ export function privateDirectReference(location: string): boolean {
 export function pep508DirectReferences(content: string): Array<{ name: string; location: string }> {
   const out: Array<{ name: string; location: string }> = [];
   const { paths } = tomlPaths(content);
-  // Three readings, each name by any of them. The first pairs the quotes of the whole text and knows no comment: after
+  // Two readings, each name by any of them. The first pairs the quotes of the whole text and knows no comment: after
   // `# fits a 27" screen` it took the text between two strings for a string, and every reference below was lost (2027-01-02).
-  const strings = new Set([...tomlStrings(content), ...content.split("\n").flatMap(tomlStrings), ...(tomlStringValues(content) ?? []).map(({ value }) => value)]);
+  // The second is exact, and where the text is not TOML each line is read for itself. (Of a text that is TOML too, a tox
+  // configuration in it that runs `pip install "click @ git+https://..."` withheld click in the whole project.)
+  const strings = new Set([...tomlStrings(content), ...(tomlStringValues(content)?.map(({ value }) => value) ?? content.split("\n").flatMap(tomlStrings))]);
   for (const s of strings) {
     const m = /^\s*([A-Za-z0-9][A-Za-z0-9._-]*)(?:\s*\[[^\]]*\])?\s*@\s*((?:git\+)?[a-z][a-z0-9+.-]*:\S+)/i.exec(s);
     if (m) out.push({ name: m[1], location: m[2] });
