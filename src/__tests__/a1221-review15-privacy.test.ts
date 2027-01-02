@@ -470,7 +470,8 @@ describe("R15-E: rule 3 sweep", () => {
     }
     const wrongPass = rows.filter((r) => r.serverReason && !r.refused && !r.exemptByRule);
     expect(wrongPass).toEqual([]);
-  });
+    // 6 s alone, 15 to 25 s on a busy machine (2027-01-02).
+  }, 60_000);
 });
 
 describe("R15-F: a scoped scan beside the server's layer through its changes (takeOutRefused, the kept 'nothing refused')", () => {
