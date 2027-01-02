@@ -9,7 +9,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { LiveIntelligence } from "../live/index.js";
-import { strayedMembers } from "../live/cargo-members.js";
+import { cargoMembersByLines, strayedMembers } from "../live/cargo-members.js";
 import { readRequirementsFile } from "../live/lockfile-parsers-pygo.js";
 import type { LockfileProblem } from "../live/lockfile-types.js";
 import { resetPrivateGuard } from "../live/private-guard.js";
@@ -61,6 +61,33 @@ describe("a flow value in .yarnrc.yml with a bracket that is text, or that never
   it("a registry inside a document that is one mapping and does not close", () => {
     expect(npm('{enableScripts: [false, npmRegistryServer: "https://zq.invalid/npm"}\n')).toEqual([]);
   });
+  const scoped = (yarnrc: string) => open("npm", ["@zq/x", "ms"], { "package.json": '{"name":"app","dependencies":{"ms":"^2.1.3"}}', ".yarnrc.yml": yarnrc });
+  const MAP = `npmRegistryServer: "https://zq.invalid/npm"`;
+  const below: Record<string, string> = {
+    "a scope's map below its key, as Prettier writes a long one": `npmScopes:\n  zq:\n    {\n      ${MAP},\n      npmAlwaysAuth: true,\n    }\n`,
+    "all scopes in one map below the key": `npmScopes:\n  {\n    zq: { ${MAP} },\n  }\n`,
+    "on one line, the server not first": `npmScopes:\n  zq:\n    { npmAlwaysAuth: true, ${MAP} }\n`,
+    "below a comment and a blank line": `npmScopes:\n  zq:\n\n    # ours\n    {\n      ${MAP},\n    }\n`,
+    "a tag on the line between": `npmScopes:\n  zq:\n    !!map\n    ${MAP}\n`,
+    "a tag before the map": `npmScopes:\n  zq:\n    !!map {\n      ${MAP} }\n`,
+    "a scope whose settings are a text": `npmScopes:\n  zq: what\n`,
+  };
+  for (const [name, text] of Object.entries(below)) {
+    it(`${name}: the scope is private, and it alone`, () => {
+      expect(scoped(text)).toEqual(["ms"]);
+      expect(scoped(`${text}nodeLinker: node-modules\n`)).toEqual(["ms"]);
+    });
+  }
+  it("scopes under explicit keys are not read: every name is withheld", () => {
+    expect(scoped(`npmScopes:\n  ? zq\n  : ${MAP}\n`)).toEqual([]);
+  });
+  it("a list below its key is its value, and a map further out is not", () => {
+    expect(parseYamlLines("a:\n  [\n    b,\n  ]\nc: d\n")).toEqual({ map: { a: ["b"], c: "d" }, skipped: [], unread: null });
+    expect(parseYamlLines("a:\n[b]\nc: d\n")).toEqual({ map: { a: {}, c: "d" }, skipped: [1], unread: null });
+  });
+  it("a tag or an anchor on a line of its own belongs to the value below it", () => {
+    expect(parseYamlLines("a:\n  !!map\n  b: c\nd: &x\n  e: f\n")).toEqual({ map: { a: { b: "c" }, d: { e: "f" } }, skipped: [], unread: null });
+  });
   it("a registry after a value that closed too early", () => {
     expect(npm('a: [b]] npmRegistryServer: "https://zq.invalid/npm"\n')).toEqual([]);
   });
@@ -105,9 +132,30 @@ describe("a Cargo member its root does not show", () => {
       expect(cargo(`vendor/${name}`, `[workspace]\nmembers = ["vendor/${name}"]\nx\n`)).toEqual(["once_cell"]);
     });
   }
+  it("a pattern with its backslashes doubled, in a root that is not TOML", () => {
+    for (const folder of ["crates/m", "vendor/m"]) {
+      const pattern = JSON.stringify(`/${folder}`.replaceAll("/", "\\"));
+      expect(cargo(folder, `[workspace]\nmembers = [${pattern}]\nx\n`), pattern).toEqual(["once_cell"]);
+    }
+    expect(cargoMembersByLines(`members = ["\\\\\\\\192.0.2.1\\\\s", '\\\\192.0.2.1\\s']\n`)).toEqual(["\\\\192.0.2.1\\s", "\\\\192.0.2.1\\s"]);
+  });
+  it("1,500 refused patterns beside 1,500 exclusions are read in one go", () => {
+    const list = (name: (n: number) => string) => JSON.stringify(Array.from({ length: 1_500 }, (_, n) => name(n)));
+    const started = process.cpuUsage();
+    expect(cargo("vendor/m", `[workspace]\nmembers = ${list((n) => `/crates/a${n}.`).replace("[", '["vendor/m", ')}\nexclude = ${list((n) => `x/e${n}`)}\n`)).toEqual(["once_cell"]);
+    expect(process.cpuUsage(started).user / 1000).toBeLessThan(5_000);
+  });
+  it("a member that is excluded is left out, under a stray pattern and a refused one", () => {
+    for (const first of ["/vendor/*", "vendor/a."]) {
+      const crate = `[workspace]\nmembers = ["${first}", "vendor/*"]\nexclude = ["vendor/m"]\n`;
+      expect(cargo("vendor/m", crate), first).toContain("zq-g");
+    }
+  });
   it("an ordinary pattern is not listed a second time", () => {
     expect(strayedMembers(["crates/*", "crates/**/m", "**", "a/b", "./x", "", "/"])).toEqual([]);
-    expect(strayedMembers(["/a/*", "//a", "a/***/b"])).toEqual(["a/*", "a", "a/*/b"]);
+    expect(strayedMembers(["/a/*", "a/***/b"])).toEqual(["a/*", "a/*/b"]);
+    // The text of a share is nobody's folder in the project.
+    expect(strayedMembers(["//192.0.2.1/s", "\\\\192.0.2.1\\s", "/\\192.0.2.1/s"])).toEqual([]);
   });
 });
 
@@ -132,6 +180,23 @@ describe("a requirements line that ends in a stray backslash", () => {
       readRequirementsFile(file, new Set(), root, problems);
       expect(problems, target).toEqual([]);
     }
+  });
+  it("files that include each other on such lines hold the server for seconds no longer, and withhold what they list", () => {
+    const files: Record<string, string> = {};
+    for (let n = 0; n < 100; n++) files[n === 0 ? "requirements.txt" : `n${n}.txt`] = Array.from({ length: 100 }, (_, k) => `y==1 \\\n-r ${k === 0 ? "requirements" : `n${k}`}.txt\n`).join("");
+    files["n99.txt"] += "zq-e @ https://zq.invalid/e-1.0.zip\n";
+    const started = process.cpuUsage();
+    expect(open("PyPI", ["zq-e"], files)).toEqual([]);
+    expect(process.cpuUsage(started).user / 1000).toBeLessThan(5_000);
+  });
+  it("one file that includes more than are followed: what the last of them holds is withheld", () => {
+    const files: Record<string, string> = { "requirements.txt": Array.from({ length: 1_002 }, (_, k) => `y==1 \\\n-r r/${k}.txt\n`).join("") };
+    files["r/1001.txt"] = "zq-e @ https://zq.invalid/e-1.0.zip\n";
+    expect(open("PyPI", ["zq-e"], files)).toEqual([]);
+    // One file under a thousand spellings, then another.
+    const spelled = (n: number) => `${n.toString(2).padStart(10, "0").replaceAll("1", ".//").replaceAll("0", "./")}a.txt`;
+    const same = Array.from({ length: 1_001 }, (_, n) => `y==1 \\\n-r ${spelled(n)}\n`).join("");
+    expect(open("PyPI", ["zq-i"], { "requirements.txt": `${same}y==1 \\\n-r last/b.txt\n`, "a.txt": "idna==3.7\n", "last/b.txt": "zq-i @ https://zq.invalid/i-1.0.zip\n" })).toEqual([]);
   });
   it("a hash on the next line, and a hidden file that is not there, withhold nothing", () => {
     expect(python("idna==3.7 \\\n    --hash=sha256:aa\n")).toContain("idna");

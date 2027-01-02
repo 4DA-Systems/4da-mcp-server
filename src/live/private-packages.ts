@@ -450,6 +450,8 @@ function yarnrcRead(content: string, env: NodeJS.ProcessEnv): { scopes: string[]
  * known to be that scope's (yarnrcScopesOf). Yarn 3, 4.5 and 4.19 follow all three (conformance check of 2026-12-27).
  */
 function scopesAnchor(scopes: YamlValue | undefined): string | null {
+  // A text where the scopes should stand (`? zq` below the key, folded into one): which there are is not known.
+  if (typeof scopes === "string" && scopes !== "" && !/^[&*]/.test(scopes)) return "has an `npmScopes` in a form this server does not follow, so which scopes it maps to a private registry is not known; write each scope as `name:` with its settings on the lines below";
   const values = typeof scopes === "string" ? [scopes] : scopes && !Array.isArray(scopes) ? Object.values(scopes).filter((v) => typeof v === "string" && v.startsWith("&")) : [];
   return values.some((v) => typeof v === "string" && /^[&*]/.test(v)) ? "has a YAML anchor or alias under `npmScopes` that this server does not follow, so which scopes it maps to a private registry is not known; write each scope's `npmRegistryServer` out" : null;
 }
@@ -858,6 +860,22 @@ export function parseYamlLines(content: string): { map: YamlMap; skipped: number
     const end = blockEnd[n];
     if (!rest) {
       let next = n + 1;
+      // (Past a line that holds a tag or an anchor alone: they belong to the value below it.)
+      for (; next < lines.length; next++) {
+        if (!code(next).trim()) continue;
+        if (indents[next] <= indent || withoutProperties(code(next).trim())) break;
+        n = next;
+      }
+      // A flow collection that starts on the line below its key, as Prettier writes a long one: it is this key's value. Its lines folded
+      // into one plain text, the scope it gives was no map, and its private registry was lost without a word (review of 2027-01-02).
+      const below = next < lines.length && indents[next] > indent ? withoutProperties(code(next).trim()) : "";
+      if (/^[[{]/.test(below)) {
+        rest = below;
+        n = next;
+      }
+    }
+    if (!rest) {
+      let next = n + 1;
       while (next < lines.length && !code(next).trim()) next++;
       if (next < lines.length && indents[next] > indent && notEntry(next)) {
         // `npmRegistryServer:` with the value on the line(s) below (review 5, B2): plain lines fold into one.
@@ -935,7 +953,8 @@ function yarnrcScopesOf(map: YamlMap, env: NodeJS.ProcessEnv): string[] {
   const out: string[] = [];
   for (const [scope, conf] of Object.entries(scopes)) {
     // `acme: *corp`: the alias is not followed, so the scope's registry is not known, and it is not taken for the public one.
-    if (typeof conf === "string" && conf.startsWith("*")) out.push(scopeName(scope));
+    // Any other text in place of its settings (one this reader did not take for a map) says as little of it.
+    if (typeof conf === "string" && conf !== "") out.push(scopeName(scope));
     if (!conf || typeof conf !== "object" || Array.isArray(conf) || !("npmRegistryServer" in conf)) continue;
     const server = conf.npmRegistryServer;
     if (typeof server !== "string" || (server && !scopeRegistryPublic(server, YARNRC_READERS, env))) out.push(scopeName(scope));
@@ -4738,7 +4757,8 @@ function cargoPrivateSources(dir: string, options: ManifestSourceOptions & { man
     const listed = (some: readonly string[]): string[] => {
       if (some.length === 0) return [];
       try {
-        return cargoWorkspaceManifests(dir, `[workspace]\nmembers = ${JSON.stringify(some)}\nexclude = ${JSON.stringify(lists.exclude)}\n`, from(dir), { places, watch });
+        // (What is excluded is taken out below, once: with the whole list read again for each half, 1,500 pieces held the server 10 s.)
+        return cargoWorkspaceManifests(dir, `[workspace]\nmembers = ${JSON.stringify(some)}\n`, from(dir), { places, watch });
       } catch (failed) {
         if (!(failed instanceof WorkspaceMembersNotRead) || failed.reason === PASS_SPENT) throw failed;
         const half = some.length >> 1;
@@ -4757,11 +4777,14 @@ function cargoPrivateSources(dir: string, options: ManifestSourceOptions & { man
       // 2027-01-01, J1 and P1). Halved until the refused piece is alone; of a root that is not TOML, the pieces its lines show.
       given(own.own.entries);
       lists = isCargoToml(own.text) ? memberLists(own.text) : { members: cargoMembersByLines(own.text), exclude: [] };
-      members = listed(lists.members);
+      const out = memberExcluder(dir, lists);
+      members = listed(lists.members).filter((file) => !out(path.dirname(file)));
     }
     // A pattern cargo takes nowhere in the workspace (`/crates/*`, `crates/***`) still says where its author keeps the crates, and the
     // lockfile holds them from before the slip: read by nobody, a private crate of one was sent (review of 2027-01-02).
-    members = [...new Set([...members, ...listed(strayedMembers(lists.members))])];
+    const strayed = listed(strayedMembers(lists.members));
+    const left = strayed.length > 0 ? memberExcluder(dir, lists) : () => false;
+    members = [...new Set([...members, ...strayed.filter((file) => !left(path.dirname(file)))])];
     const { workspace } = own;
     // And the crates they take from a folder, wherever it lies: one in a folder the walk does not enter (`vendor/m`) was
     // read by nobody, and the private crate it names was sent (a known limit until review E1's M2 of 2026-12-27; in 6.7.2

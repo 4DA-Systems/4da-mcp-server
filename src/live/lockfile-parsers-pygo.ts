@@ -191,10 +191,10 @@ export function devOnlyRequirements(includes: ReadonlyArray<{ from: string; to: 
  * is not checked at all (a file past its size; `error` null: one that changed inside a call): `heard` is given whatever is damaged.
  */
 export function resolvePython(cwd: string, scanRoot: string = cwd, notRead?: DamagedFile): VersionSource {
-  const { answer: read, damaged } = readingFolder(() => pythonSource(cwd, scanRoot), false);
+  const { answer: read, damaged } = readingFolder(() => pythonFolder(cwd, scanRoot), false);
   const unread = damaged ?? notRead;
   if (!unread) return read;
-  const { answer: { seen, beside }, past, raw } = readingFolder(() => ({ seen: damaged ? pythonSource(cwd, scanRoot) : read, beside: heardInToml(cwd) }), damaged !== null);
+  const { answer: { seen, beside }, past, raw } = readingFolder(() => ({ seen: damaged ? pythonFolder(cwd, scanRoot) : read, beside: heardInToml(cwd) }), damaged !== null);
   const heard = heardNames(cwd, unread, seen, beside, past);
   // A whole file that includes a damaged one, whose index was not known for it: known now, and nothing in the folder names a source.
   const settled = damaged !== null && !past && heard.wide.length === 0 && heard.entries.length === 0 && raw.every(namesNoOtherIndex);
@@ -222,7 +222,7 @@ function heardNames(cwd: string, unread: DamagedFile, seen: VersionSource, besid
 /** resolvePython's `heard` alone, for a folder that is no group: read through its damage at once, not first as it stands. */
 export function heardInFolder(cwd: string, scanRoot: string, notRead?: DamagedFile): Pick<VersionSource, "heard" | "inputs"> {
   const { answer: { seen, beside }, damaged, past } = readingFolder(() => {
-    const source = pythonSource(cwd, scanRoot);
+    const source = pythonFolder(cwd, scanRoot);
     return { seen: source, beside: notRead || metDamage() ? heardInToml(cwd) : null };
   }, true);
   const unread = damaged ?? notRead;
@@ -343,6 +343,7 @@ function unreadLockEntries(cwd: string, error: unknown): Pick<HeardNames, "entri
 }
 
 /** resolvePython's one reading. */
+const pythonFolder = (cwd: string, scanRoot: string): VersionSource => withFolderLooks(() => pythonSource(cwd, scanRoot));
 function pythonSource(cwd: string, scanRoot: string): VersionSource {
   const versions = new Map<string, string>();
   const instances = new InstanceSet();
@@ -1196,13 +1197,19 @@ const physicalText = (content: string): string =>
     .filter((line) => !line.startsWith("--hash"))
     .join("\n");
 /** The local files named on a line that the line above, ending in `\`, takes into itself: read when they are there, and nothing is said of one that is not. */
-const hiddenIncludes = (content: string, known: readonly RequirementInclude[]): Array<RequirementInclude & { hidden: true }> => {
-  if (!joinsLines(content)) return [];
+const hiddenIncludes = (content: string, known: readonly RequirementInclude[], by: "pins" | "index"): Array<RequirementInclude & { hidden: true }> => {
+  if (!joinsLines(content) || hiddenFollowed[by] > MAX_HIDDEN_INCLUDES) return [];
   const said = new Set(known.map((k) => k.written));
   return requirementIncludes(physicalText(content))
-    .filter((i) => !i.remote && i.unset.length === 0 && !said.has(i.written))
+    .filter((i) => !i.remote && i.unset.length === 0 && !said.has(i.written) && (by === "index" || i.option === "r") && ++hiddenFollowed[by] <= MAX_HIDDEN_INCLUDES)
     .map((i) => ({ ...i, hidden: true as const }));
 };
+/**
+ * So many of them are followed while the files of one folder are read; with more, which index they set is not known (includedIndexOptions), and
+ * every name of the file is withheld. Each of the two readers counts its own: the one of pins, which says nothing, never ends before the other.
+ */
+const MAX_HIDDEN_INCLUDES = 1_000;
+let hiddenFollowed = { pins: 0, index: 0 };
 
 /** readRequirementsFile for a file's text (`file`: where it is; it is in `visited`). */
 function requirementsIn(content: string, file: string, visited: Set<string>, root: string, problems: LockfileProblem[], extras?: RequirementExtras): Array<{ name: string; version: string }> {
@@ -1230,14 +1237,14 @@ function requirementsIn(content: string, file: string, visited: Set<string>, roo
   const constraints = new Map<string, string>();
   const looks = includeLooks.get(visited) ?? newLooks(false);
   const includes: Array<RequirementInclude & { hidden?: true }> = requirementIncludes(content);
-  for (const include of [...includes, ...hiddenIncludes(content, includes).filter((i) => i.option === "r")]) {
+  for (const include of [...includes, ...hiddenIncludes(content, includes, "pins")]) {
     const { option, target, written, hidden } = include;
     if (include.remote || include.unset.length > 0) {
       problems.push(notReadInclude(shownPath(file), include));
       continue;
     }
     const found = lookFor(looks, dir, target, root);
-    if (hidden && typeof found !== "string" && (found.included === null || !projectExists(found.included))) continue;
+    if (hidden && typeof found !== "string" && (found.included === null || !(found.there ??= projectExists(found.included)))) continue;
     if (typeof found === "string") {
       problems.push({ file: shownPath(file), refused: true, error: `\`-${option} ${written.slice(0, 200)}\` ${found}, so the pins in it and in what is included after it were not checked` });
       break;
@@ -1612,10 +1619,25 @@ interface IncludeLooks {
 interface Included {
   included: string | null;
   identity: string;
+  /** Whether it is there, once that was asked. */
+  there?: boolean;
 }
 const newLooks = (timed = true): IncludeLooks => ({ found: new Map(), said: new Set(), pins: new Map(), files: 1, until: timed ? INCLUDE_CLOCK.now() + INCLUDE_READ_MS : Number.POSITIVE_INFINITY });
 /** Of the reading of pins, by the set of files it has read (counted alone: the clock is the other reading's). */
 const includeLooks = new WeakMap<Set<string>, IncludeLooks>();
+/** lookFor's answers while the files of one folder are read (pythonFolder), by the folder that is read and where the include is; null outside of that. */
+let folderLooks: Map<string, Included> | null = null;
+function withFolderLooks<T>(read: () => T): T {
+  const before = { looks: folderLooks, hidden: hiddenFollowed };
+  folderLooks = new Map();
+  hiddenFollowed = { pins: 0, index: 0 };
+  try {
+    return read();
+  } finally {
+    folderLooks = before.looks;
+    hiddenFollowed = before.hidden;
+  }
+}
 /**
  * What the include `target` of a file in `dir` is, or why it is not looked for (completing "<the include> "). Until
  * 2026-12-30 each line counted: 180 files that each include the same two were past the bound with 183 files.
@@ -1629,9 +1651,16 @@ function lookFor(looks: IncludeLooks, dir: string, target: Located, root: string
   if (kept) return kept;
   const past = pastLooks(looks);
   if (past !== null) return past;
-  const included = confinedInclude(dir, target, root);
-  const found = { included, identity: included === null ? line : fileIdentity(included) };
-  looks.found.set(included === null ? line : at, found);
+  // The files of one folder are read one after the other, each with all it includes: where an include is, the disk is asked once for them
+  // all (a chain of 60 files: 3,500 times, and the server answered nothing for 5.8 s; review of 2027-01-02).
+  const where = `${root}\0${at}`;
+  let found = folderLooks?.get(where);
+  if (!found) {
+    const included = confinedInclude(dir, target, root);
+    found = { included, identity: included === null ? line : fileIdentity(included) };
+    folderLooks?.set(where, found);
+  }
+  looks.found.set(found.included === null ? line : at, found);
   return found;
 }
 /** Why no further include is looked for, or null: then this one is counted. */
@@ -1798,7 +1827,9 @@ function includedIndexOptions(file: string, content: string, root: string, visit
   const compiledInputs = own.compiledInputs;
   const includes = requirementIncludes(content);
   // One on a line the line above takes into itself is read when it is there, as a compiled file's input is (hiddenIncludes).
-  const beside = hiddenIncludes(content, includes).map((include) => ({ ...include, compiledInput: true as const }));
+  const beside = hiddenIncludes(content, includes, "index").map((include) => ({ ...include, compiledInput: true as const }));
+  if (hiddenFollowed.index > MAX_HIDDEN_INCLUDES && joinsLines(content))
+    unread.push({ from: path.resolve(file), include: "\\", own: true, why: `has lines that end in a backslash, and the files of this folder include more than ${MAX_HIDDEN_INCLUDES.toLocaleString("en-US")} others on the lines below such a one`, remedy: "take those backslashes out" });
   for (const include of [...includes, ...beside, ...compiledInputs.map((input): RequirementInclude & { compiledInput: true } => ({ option: "r", target: input, written: input, unset: [], used: [], remote: false, compiledInput: true }))]) {
     // The input of a compiled file is read when it is there inside the folder; one that is not is passed by,
     // as before (it is not an include pip reads: a stated limit).
